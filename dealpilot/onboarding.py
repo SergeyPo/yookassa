@@ -209,7 +209,8 @@ class Onboarding:
             return None
         state = json.loads(raw)
         updated = parse(state.get("updated_at"))
-        if updated and self.store.now() - updated > STATE_TTL:
+        # без отметки времени — подключение по старой схеме: считаем устаревшим
+        if updated is None or self.store.now() - updated > STATE_TTL:
             self._save(tg_id, None)
             return None
         return state

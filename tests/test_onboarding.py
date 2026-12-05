@@ -88,3 +88,9 @@ async def test_launch_without_token(env):
     assert "MCP-токен" in ob.start_attach(556, school_id)
     msg, attached = await ob.accept_token(556, "t" * 40, "Владелец")
     assert attached == school_id and not env.desk.is_sandbox(school_id)
+
+
+def test_legacy_state_without_timestamp_is_dropped(env):
+    ob = make(env)
+    env.store.set_setting("onboard:557", '{"step": "token"}')
+    assert ob.state(557) is None and ob.unfinished(557) is None
