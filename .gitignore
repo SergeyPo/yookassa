@@ -11,3 +11,6 @@ data/
 *.sqlite3
 logs/
 .DS_Store
+
+# передача коммитов для пуша
+.transfer/
