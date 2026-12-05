@@ -1,0 +1,13 @@
+# секреты
+.env
+# окружение
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# локальные данные
+data/
+*.db
+*.sqlite3
+logs/
+.DS_Store

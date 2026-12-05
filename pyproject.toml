@@ -1,0 +1,9 @@
+[project]
+name = "dealpilot"
+version = "0.1.0"
+description = "ИИ-агент, который продаёт курс в чате и собирает оплату по модулям через MCP ЮKassa"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp==2.3.0",
+    "python-dotenv>=1.0",
+]
