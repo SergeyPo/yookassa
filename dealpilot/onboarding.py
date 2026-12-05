@@ -102,6 +102,11 @@ PARSE_SYSTEM = """Ты помогаешь владельцу онлайн-шко
 - Если описание дополняется исправлениями владельца — примени их к предыдущей версии и верни полный каталог заново."""
 
 
+def vat_text(code: int) -> str:
+    rate = VAT_CODES.get(code, f"код {code}")
+    return rate if code == 1 else f"НДС {rate}"
+
+
 def config_summary(cfg: SchoolConfig, assumptions: list[str]) -> str:
     lines = [f"Школа «{cfg.name}»", "", "Курсы:"]
     for c in cfg.courses:
@@ -118,7 +123,7 @@ def config_summary(cfg: SchoolConfig, assumptions: list[str]) -> str:
         f"Правила: напоминание за {r.remind_days_before} дн., льготный срок {r.grace_days} дн., "
         f"перенос до {r.max_deferral_days} дн., полный возврат в течение {r.full_refund_days} дн.",
         f"Чеки: {TAX_SYSTEMS.get(cfg.receipt.tax_system_code, cfg.receipt.tax_system_code)}, "
-        f"НДС {VAT_CODES.get(cfg.receipt.vat_code, cfg.receipt.vat_code)}, услуга, полный расчёт.",
+        f"{vat_text(cfg.receipt.vat_code)}, услуга, полный расчёт.",
     ]
     if cfg.curator:
         lines.append(f"Куратор: {cfg.curator}")

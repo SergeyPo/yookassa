@@ -94,6 +94,8 @@ class Scheduler:
         if batch:
             await self.desk.request_autopay_approval(school["id"], batch)
 
+        await self._nudge_abandoned(school, cfg, now)
+
         for inst in self.store.installments_by_status(["due", "failed", "needs_action"]):
             if inst["school_id"] != school["id"] or inst["enrollment_status"] not in ("active",):
                 continue
@@ -125,3 +127,23 @@ class Scheduler:
                     f"⚠️ Просрочка: {student.get('name') or 'студент'}, {fmt(inst['amount'])}. "
                     f"Доступ к следующему модулю приостановлен.\n\nСводка для куратора:\n{summary}",
                 )
+
+    async def _nudge_abandoned(self, school: Row, cfg, now) -> None:
+        """Студент оформил запись, получил ссылку, но не оплатил — агент один раз мягко напоминает."""
+        for inst in self.store.installments_by_status(["due"]):
+            if inst["school_id"] != school["id"] or inst["enrollment_status"] != "draft" or inst["seq"] != 1:
+                continue
+            if inst["reminded_at"]:
+                continue
+            created = parse(inst["due_at"])
+            if created is None or now - created < timedelta(hours=cfg.rules.abandoned_after_hours):
+                continue
+            self.store.update_installment(inst["id"], reminded_at=now)
+            course = cfg.course(inst["course_id"])
+            await self.desk._emit(  # noqa: SLF001
+                school["id"], inst["student_id"],
+                f"Студент оформил запись на «{course.title if course else inst['course_id']}», но так и не оплатил "
+                f"первый платёж {fmt(inst['amount'])}. Один раз мягко напомни, спроси, не возникло ли сложностей "
+                "с оплатой или вопросов по курсу. Если студент готов — создай ссылку (create_payment). Не дави.",
+                None,
+            )

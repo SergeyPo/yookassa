@@ -29,6 +29,7 @@ class Settings:
     bootstrap_mcp_token: str | None
     tick_seconds: int
     journal_port: int
+    public_host: str | None
 
 
 def _require(name: str) -> str:
@@ -72,7 +73,8 @@ def load_settings() -> Settings:
         demo_school_file=ROOT / "schools" / "demo.json",
         bootstrap_mcp_token=os.getenv("YOOKASSA_MCP_TOKEN", "").strip() or None,
         tick_seconds=int(os.getenv("TICK_SECONDS", "15")),
-        journal_port=int(os.getenv("JOURNAL_PORT", "8080")),
+        journal_port=int(os.getenv("JOURNAL_PORT", "8090")),
+        public_host=os.getenv("PUBLIC_HOST", "").strip() or None,
     )
 
 

@@ -14,6 +14,7 @@ from .models import SchoolConfig
 from .onboarding import Onboarding
 from .scheduler import Scheduler
 from .tools import ToolBox
+from .web import JournalWeb
 
 log = logging.getLogger("dealpilot")
 
@@ -56,6 +57,9 @@ async def main() -> None:
     onboarding = Onboarding(store, desk, tokens, agent.llm, agent.smart_model)
     app = App(settings, store, desk, agent, bot, onboarding)
     desk.on_student_event = app.student_event
+    if settings.public_host:
+        app.web = JournalWeb(store, settings.journal_port)
+        await app.web.start()
     scheduler = Scheduler(store, desk, settings.tick_seconds, app.summarize)
     await run_bot(app, scheduler)
 

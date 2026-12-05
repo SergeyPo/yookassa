@@ -164,3 +164,15 @@ async def test_student_sees_only_own_payments(env):
 async def test_owner_cannot_be_offered_unknown_tools(env):
     result = await env.desk.execute(env.ctx("owner"), "create_payment", {"amount": amount(100)})
     assert "error" in result
+
+
+async def test_abandoned_payment_nudged_once(env):
+    started = await enroll(env)
+    await env.desk.execute(env.ctx(), "create_payment", {"amount": started["to_pay_now"]})
+    scheduler = Scheduler(env.store, env.desk, 1, summarize)
+    await scheduler.tick()
+    assert not any("не оплатил" in e for e in env.events)
+    env.store.shift_clock(timedelta(hours=25))
+    await scheduler.tick()
+    await scheduler.tick()
+    assert sum("не оплатил" in e for e in env.events) == 1

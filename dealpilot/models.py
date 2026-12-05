@@ -54,6 +54,9 @@ class Rules(BaseModel):
         default=14, ge=0, le=60, description="Сколько дней после оплаты платёж возвращается целиком"
     )
     approval_ttl_hours: int = Field(default=24, ge=1, le=168)
+    abandoned_after_hours: int = Field(
+        default=24, ge=1, le=168, description="Через сколько часов напомнить о незавершённой первой оплате"
+    )
 
 
 class ReceiptSettings(BaseModel):

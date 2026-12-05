@@ -122,6 +122,7 @@ class App:
         self.agent = agent
         self.bot = bot
         self.onboarding = onboarding
+        self.web = None  # JournalWeb, если задан PUBLIC_HOST
         self.scheduler: Scheduler | None = None
         self.bot_username = ""
 
@@ -257,6 +258,18 @@ class App:
             rows = list(reversed(self.store.journal(own["id"], limit=15)))
             text = "\n".join(f"{r['ts'][11:16]} [{r['actor']}] {r['text']}" for r in rows) or "Журнал пуст"
             await message.answer("Журнал решений (UTC):\n" + text[-TG_LIMIT + 30:])
+
+        @r.message(Command("weblog"))
+        async def weblog(message: Message) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if not own:
+                return
+            if self.web is None or not self.settings.public_host:
+                await message.answer("Веб-журнал не включён (нужен PUBLIC_HOST в .env).")
+                return
+            await message.answer("Журнал решений в реальном времени (ссылка секретная, не публикуйте):\n"
+                                 + self.web.link(self.settings.public_host, own["id"]))
 
         @r.message(Command("time"))
         async def time_travel(message: Message, command: CommandObject) -> None:
@@ -401,7 +414,7 @@ class App:
             "Пишите вопросы обычным текстом: «кто не оплатил?», «сколько собрали за неделю?», «какие чеки не прошли?».\n"
             "Команды: /journal — журнал решений агента, /student — посмотреть глазами студента, "
             "/owner — вернуться, /time +29d — перемотать часы (демо), /link — ссылка для студентов, "
-            "/new — подключить ещё одну школу, /use — переключиться между школами."
+            "/weblog — журнал решений в браузере, /new — подключить ещё одну школу, /use — переключиться между школами."
         )
 
 
