@@ -156,12 +156,14 @@ class Onboarding:
             self.store.set_setting(f"onboard:{tg_id}", json.dumps(state, ensure_ascii=False))
 
     def start(self, tg_id: int) -> str:
-        self._save(tg_id, {"step": "token"})
+        self._save(tg_id, {"step": "catalog"})
         return (
-            "Подключим вашу школу за пару минут.\n\n"
-            "Шаг 1 из 3. Пришлите MCP-токен ЮKassa: личный кабинет → Интеграция → Доступы к магазину → "
-            "Токены для MCP-сервера. Сообщение с токеном я сразу удалю из чата, токен хранится зашифрованным.\n\n"
-            "Отменить: /cancel"
+            "Подключим вашу школу за пару минут. Сначала соберём каталог — это можно попробовать без "
+            "всяких ключей. В конце понадобится MCP-токен магазина ЮKassa: тестовый (на хакатоне его выдаёт "
+            "@yookassa_hack_dev_bot) или настоящий — без него агент не сможет принимать оплату.\n\n"
+            "Шаг 1 из 3. Опишите школу своими словами или вставьте текст с сайта: название, курсы, из чего "
+            "состоят, цены, можно ли платить по модулям, условия возврата, кто куратор, система "
+            "налогообложения.\n\nОтменить: /cancel"
         )
 
     def cancel(self, tg_id: int) -> None:
@@ -169,27 +171,8 @@ class Onboarding:
 
     # --- шаги ---------------------------------------------------------------
 
-    async def accept_token(self, tg_id: int, token: str) -> str:
-        token = token.strip()
-        if len(token) < 20 or " " in token:
-            return "Это не похоже на MCP-токен. Пришлите токен целиком одним сообщением."
-        try:
-            tools = await self.desk.gateway_for_token(token).list_tools()
-        except McpError:
-            return "ЮKassa не приняла токен. Проверьте, что это токен для MCP-сервера, и пришлите ещё раз."
-        names = {t["name"] for t in tools}
-        missing = {"create_payment", "get_payment"} - names
-        if missing:
-            return f"Токен работает, но не хватает инструментов: {', '.join(sorted(missing))}."
-        self._save(tg_id, {"step": "catalog", "token_enc": self.tokens.seal(token)})
-        return (
-            f"✅ Токен работает: ЮKassa открыла агенту {len(tools)} инструментов.\n\n"
-            "Шаг 2 из 3. Опишите школу своими словами или вставьте текст с сайта: название, курсы, из чего "
-            "состоят, цены, можно ли платить по модулям, условия возврата, кто куратор, система налогообложения."
-        )
-
     async def accept_description(self, tg_id: int, text: str) -> tuple[str, bool]:
-        """Возвращает (сообщение владельцу, нужны ли кнопки подтверждения)."""
+        """Шаг 1–2: описание или исправления. Возвращает (сообщение, нужны ли кнопки подтверждения)."""
         state = self.state(tg_id) or {}
         previous = state.get("draft")
         cfg, assumptions, error = await self._parse(text, previous)
@@ -198,20 +181,47 @@ class Onboarding:
         state.update({"step": "confirm", "draft": json.loads(cfg.model_dump_json()), "assumptions": assumptions})
         self._save(tg_id, state)
         return (
-            "Шаг 3 из 3. Проверьте, как я понял:\n\n" + config_summary(cfg, assumptions) +
+            "Шаг 2 из 3. Проверьте, как я понял:\n\n" + config_summary(cfg, assumptions) +
             "\n\nЕсли что-то не так — просто напишите, что исправить."
         ), True
 
-    def finish(self, tg_id: int, owner_name: str | None) -> int | None:
+    def approve_draft(self, tg_id: int) -> str | None:
+        """Каталог подтверждён — просим токен."""
         state = self.state(tg_id)
         if not state or state.get("step") != "confirm":
             return None
+        state["step"] = "token"
+        self._save(tg_id, state)
+        return (
+            "Каталог готов ✅\n\n"
+            "Шаг 3 из 3. Пришлите MCP-токен магазина ЮKassa — тестовый или настоящий.\n"
+            "• Хакатон: токен выдаёт @yookassa_hack_dev_bot.\n"
+            "• Свой магазин: личный кабинет → Интеграция → Доступы к магазину → Токены для MCP-сервера.\n"
+            "Сообщение с токеном я сразу удалю из чата, токен хранится зашифрованным."
+        )
+
+    async def accept_token(self, tg_id: int, token: str, owner_name: str | None) -> tuple[str, int | None]:
+        """Шаг 3: проверяет токен в ЮKassa и создаёт школу. Возвращает (сообщение, id школы)."""
+        state = self.state(tg_id)
+        if not state or state.get("step") != "token" or "draft" not in state:
+            return "Сначала соберём каталог: /new", None
+        token = token.strip()
+        if len(token) < 20 or " " in token:
+            return "Это не похоже на MCP-токен. Пришлите токен целиком одним сообщением.", None
+        try:
+            tools = await self.desk.gateway_for_token(token).list_tools()
+        except McpError:
+            return "ЮKassa не приняла токен. Проверьте, что это токен для MCP-сервера, и пришлите ещё раз.", None
+        missing = {"create_payment", "get_payment"} - {t["name"] for t in tools}
+        if missing:
+            return f"Токен работает, но не хватает инструментов: {', '.join(sorted(missing))}.", None
         cfg = SchoolConfig.model_validate(state["draft"])
-        school_id = self.store.create_school(cfg.name, tg_id, state["token_enc"], cfg.model_dump_json())
-        self.store.log("owner", "school_created", f"Подключена школа «{cfg.name}» через диалог", school_id)
+        school_id = self.store.create_school(cfg.name, tg_id, self.tokens.seal(token), cfg.model_dump_json())
+        self.store.log("owner", "school_created",
+                       f"Подключена школа «{cfg.name}» через диалог, инструментов MCP: {len(tools)}", school_id)
         self.store.set_user(tg_id, owner_name, "owner", school_id)
         self._save(tg_id, None)
-        return school_id
+        return f"✅ Токен работает: ЮKassa открыла агенту {len(tools)} инструментов.", school_id
 
     # --- разбор описания сильной моделью ----------------------------------
 

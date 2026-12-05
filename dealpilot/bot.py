@@ -18,6 +18,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
+    BotCommand,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -224,27 +225,15 @@ class App:
                 return
             match = re.fullmatch(r"s(\d+)", arg)
             school = self.store.school(int(match.group(1))) if match else None
-            if school is None and not arg:
+            if school is None:
                 own = self.owned_school(tg.id)
-                if own:
+                if own and not arg:
                     self.store.set_user(tg.id, tg.full_name, "owner", own["id"])
                     await message.answer(self.owner_help(own))
                     return
-                schools = self.store.schools()
-                school = schools[0] if len(schools) == 1 else None
-            if school is None:
-                await message.answer("Откройте бота по ссылке вашей школы.")
+                await self.landing(message.chat.id, tg.id)
                 return
-            self.store.ensure_student(school["id"], tg.id, tg.full_name)
-            self.store.set_user(tg.id, tg.full_name, "student", school["id"])
-            cfg = self.desk.config(school["id"])
-            block, markup = self.widgets.courses(cfg, tg.id, school["id"])
-            await message.answer(
-                f"Здравствуйте! Я ИИ-менеджер школы «{html.escape(cfg.name)}». Расскажу о курсах, помогу "
-                f"выбрать, оформить и оплатить — целиком или по модулям.\n\n{block}\n\n"
-                "Выберите курс кнопкой или просто напишите, чему хотите научиться.",
-                reply_markup=markup, parse_mode="HTML",
-            )
+            await self.greet_student(tg.id, tg.full_name, school)
 
         @r.message(Command("claim"))
         async def claim(message: Message) -> None:
@@ -379,13 +368,32 @@ class App:
                 self.onboarding.cancel(tg.id)
                 await self.bot.send_message(tg.id, "Подключение отменено.")
                 return
-            school_id = self.onboarding.finish(tg.id, tg.full_name)
-            if school_id is None:
-                await self.bot.send_message(tg.id, "Нечего подключать — начните заново: /new")
+            prompt = self.onboarding.approve_draft(tg.id)
+            await self.bot.send_message(tg.id, prompt or "Нечего подключать — начните заново: /new")
+
+        @r.callback_query(F.data.startswith("land:"))
+        async def landing_buttons(callback: CallbackQuery) -> None:
+            tg = callback.from_user
+            await callback.answer()
+            if callback.data == "land:new":
+                await self.bot.send_message(tg.id, self.onboarding.start(tg.id))
                 return
-            await self.bot.send_message(
-                tg.id, "🎉 Школа подключена. Агент уже принимает студентов.\n\n" + self.owner_help(self.store.school(school_id))
-            )
+            school_id = int(callback.data.split(":")[2]) if callback.data.startswith("land:school:") else \
+                self.demo_school_id()
+            school = self.store.school(school_id) if school_id else None
+            if school is None:
+                await self.bot.send_message(tg.id, "Демо-школа сейчас недоступна.")
+                return
+            await self.greet_student(tg.id, tg.full_name, school)
+
+        @r.message(Command("help"))
+        async def help_cmd(message: Message) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if own:
+                await message.answer(self.owner_help(own))
+            else:
+                await self.landing(message.chat.id, message.from_user.id)
 
         @r.callback_query(F.data.startswith("c:"))
         async def choice_button(callback: CallbackQuery) -> None:
@@ -468,7 +476,7 @@ class App:
                     self.store.set_user(tg.id, tg.full_name, "owner", own["id"])
                     user = self.store.user(tg.id)
                 else:
-                    await message.answer("Откройте бота по ссылке вашей школы.")
+                    await self.landing(message.chat.id, tg.id)
                     return
             assert user is not None
             if user["mode"] == "owner":
@@ -483,6 +491,45 @@ class App:
             await self.run_agent(ctx, message.chat.id, message.text)
 
         return r
+
+    def demo_school_id(self) -> int | None:
+        value = self.store.get_setting("demo_school_id")
+        return int(value) if value else None
+
+    async def landing(self, chat_id: int, tg_id: int) -> None:
+        """Экран без ссылки школы: платформа, демо, подключение. Никого не записываем в школу молча."""
+        rows = []
+        demo = self.demo_school_id()
+        if demo and self.store.school(demo):
+            rows.append([InlineKeyboardButton(text="🎓 Посмотреть демо-школу", callback_data="land:demo")])
+        rows.append([InlineKeyboardButton(text="🏫 Подключить свою школу", callback_data="land:new")])
+        user = self.store.user(tg_id)
+        if user and user["school_id"] and user["school_id"] != demo:
+            school = self.store.school(user["school_id"])
+            if school:
+                rows.append([InlineKeyboardButton(text=f"↩️ Вернуться в «{school['name']}»"[:60],
+                                                  callback_data=f"land:school:{school['id']}")])
+        await self._send(
+            chat_id,
+            "DealPilot — ИИ-агент, который продаёт курсы в чате и сам ведёт оплату по модулям через ЮKassa: "
+            "платежи с чеком, автосписания по графику, возвраты по правилам школы.\n\n"
+            "Вы студент? Откройте ссылку, которую дала ваша школа.\n"
+            "Владелец школы? Подключите её за пару минут — сначала каталог, MCP-токен ЮKassa в конце.",
+            InlineKeyboardMarkup(inline_keyboard=rows),
+        )
+
+    async def greet_student(self, tg_id: int, name: str | None, school: Row) -> None:
+        self.store.ensure_student(school["id"], tg_id, name)
+        self.store.set_user(tg_id, name, "student", school["id"])
+        cfg = self.desk.config(school["id"])
+        block, markup = self.widgets.courses(cfg, tg_id, school["id"])
+        await self._send(
+            tg_id,
+            f"Здравствуйте! Я ИИ-менеджер школы «{html.escape(cfg.name)}». Расскажу о курсах, помогу "
+            f"выбрать, оформить и оплатить — целиком или по модулям.\n\n{block}\n\n"
+            "Выберите курс кнопкой или просто напишите, чему хотите научиться.",
+            markup, parse_mode="HTML",
+        )
 
     async def show_program(self, message: Message, school_id: int, course_id: str) -> None:
         tg = message.from_user
@@ -508,15 +555,22 @@ class App:
             except TelegramAPIError:
                 pass
             async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
-                answer = await self.onboarding.accept_token(tg.id, message.text)
-            await self.bot.send_message(message.chat.id, answer)
+                answer, school_id = await self.onboarding.accept_token(tg.id, message.text, tg.full_name)
+            if school_id is None:
+                await self.bot.send_message(message.chat.id, answer)
+                return
+            await self.bot.send_message(
+                message.chat.id,
+                f"{answer}\n\n🎉 Школа подключена, агент уже принимает студентов.\n\n"
+                + self.owner_help(self.store.school(school_id)),
+            )
             return
         live = LiveMessage(self.bot, message.chat.id)
         await live.update("⏳ Разбираю описание школы и собираю каталог…")
         async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
             answer, confirm = await self.onboarding.accept_description(tg.id, message.text)
         markup = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Всё верно — подключить", callback_data="ob:ok"),
+            InlineKeyboardButton(text="✅ Всё верно — дальше", callback_data="ob:ok"),
             InlineKeyboardButton(text="✖️ Отмена", callback_data="ob:cancel"),
         ]]) if confirm else None
         await live.finish(answer, markup)
@@ -543,6 +597,13 @@ async def run_bot(app: App, scheduler: Scheduler) -> None:
     me = await app.bot.get_me()
     app.bot_username = me.username or ""
     app.widgets.bot_username = app.bot_username
+    await app.bot.set_my_commands([
+        BotCommand(command="start", description="Начать: демо-школа или подключение своей"),
+        BotCommand(command="new", description="Подключить свою школу"),
+        BotCommand(command="owner", description="Режим владельца школы"),
+        BotCommand(command="student", description="Посмотреть бота глазами студента"),
+        BotCommand(command="help", description="Что умеет бот"),
+    ])
     dp = Dispatcher()
     dp.include_router(app.router())
     log.info("Бот @%s запущен", app.bot_username)
