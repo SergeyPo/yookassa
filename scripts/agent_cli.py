@@ -68,7 +68,7 @@ async def main() -> None:
     desk = PaymentDesk(store, settings.mcp_url, tokens)
     desk.notifier = PrintNotifier()
     agent = Agent(store, ToolBox(store, desk), settings.llm_base_url, settings.llm_api_key, settings.llm_model,
-                  settings.llm_reasoning_effort)
+                  settings.llm_reasoning_effort, settings.llm_model_smart)
     cfg = desk.config(school["id"])
     student = store.ensure_student(school["id"], STUDENT_TG, "Тестовый студент")
 

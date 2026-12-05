@@ -49,7 +49,7 @@ async def main() -> None:
 
     desk = PaymentDesk(store, settings.mcp_url, tokens)
     agent = Agent(store, ToolBox(store, desk), settings.llm_base_url, settings.llm_api_key, settings.llm_model,
-                  settings.llm_reasoning_effort)
+                  settings.llm_reasoning_effort, settings.llm_model_smart)
     bot = build_bot(settings.telegram_token)
     desk.notifier = TelegramNotifier(bot, store)
     app = App(settings, store, desk, agent, bot)

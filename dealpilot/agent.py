@@ -52,12 +52,15 @@ class Reply:
 class Agent:
     def __init__(
         self, store: Store, toolbox: ToolBox, base_url: str, api_key: str, model: str,
-        reasoning_effort: str | None = None,
+        reasoning_effort: str | None = None, smart_model: str | None = None,
     ) -> None:
+        """model — быстрая модель для диалога со студентом;
+        smart_model — сильная модель для владельца, сводок куратору и разбора прайса школы."""
         self.store = store
         self.toolbox = toolbox
-        self.model = model
-        self.extra_body = {"reasoning_effort": reasoning_effort} if reasoning_effort else None
+        self.fast_model = model
+        self.smart_model = smart_model or model
+        self.fast_extra = {"reasoning_effort": reasoning_effort} if reasoning_effort else None
         self.llm = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=90, max_retries=2)
 
     # --- точки входа --------------------------------------------------------
@@ -89,8 +92,8 @@ class Agent:
         }
         try:
             resp = await self.llm.chat.completions.create(
-                model=self.model,
-                extra_body=self.extra_body,
+                model=self.smart_model,
+                extra_body=self._extra_for(self.smart_model),
                 messages=[
                     {"role": "system", "content": prompts.curator_summary_system()},
                     {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
@@ -112,13 +115,19 @@ class Agent:
         ctx.student = self.store.student(ctx.student["id"])
         return prompts.student_system(ctx.cfg, billing.student_snapshot(self.store, ctx.cfg, ctx.student), now)
 
+    def _model_for(self, ctx: Ctx) -> str:
+        return self.smart_model if ctx.role == "owner" else self.fast_model
+
+    def _extra_for(self, model: str) -> dict[str, Any] | None:
+        return self.fast_extra if model == self.fast_model else None
+
     async def _complete(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], progress: Progress | None
+        self, model: str, messages: list[dict[str, Any]], tools: list[dict[str, Any]], progress: Progress | None
     ) -> tuple[str, list[dict[str, str]], str | None]:
         """Один шаг модели в потоковом режиме: (текст, вызовы инструментов, finish_reason)."""
         stream = await self.llm.chat.completions.create(
-            model=self.model, messages=messages, tools=tools, max_tokens=1500, stream=True,
-            extra_body=self.extra_body,
+            model=model, messages=messages, tools=tools, max_tokens=1500, stream=True,
+            extra_body=self._extra_for(model),
         )
         text: list[str] = []
         calls: dict[int, dict[str, str]] = {}
@@ -156,11 +165,12 @@ class Agent:
             log.error("Не удалось получить инструменты: %s", exc)
             return Reply(FALLBACK)
         student_id = ctx.student["id"] if ctx.student else None
+        model = self._model_for(ctx)
         urls: list[str] = []
         empty_retry = False
         for step in range(MAX_STEPS):
             try:
-                text, calls, finish = await self._complete(messages, tools, progress)
+                text, calls, finish = await self._complete(model, messages, tools, progress)
             except APIError as exc:
                 log.warning("LLM error: %s", exc)
                 self.store.log("agent", "llm_error", str(exc)[:300], ctx.school_id, student_id)

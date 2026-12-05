@@ -19,6 +19,7 @@ class Settings:
     llm_api_key: str
     llm_model: str
     llm_reasoning_effort: str | None
+    llm_model_smart: str | None
     telegram_token: str
     secret_key: bytes
     db_path: Path
@@ -62,6 +63,7 @@ def load_settings() -> Settings:
         llm_api_key=_require("LLM_API_KEY"),
         llm_model=_require("LLM_MODEL"),
         llm_reasoning_effort=os.getenv("LLM_REASONING_EFFORT", "low").strip() or None,
+        llm_model_smart=os.getenv("LLM_MODEL_SMART", "").strip() or None,
         telegram_token=_require("TELEGRAM_BOT_TOKEN"),
         secret_key=_secret_key(data_dir),
         db_path=Path(os.getenv("DB_PATH", "").strip() or data_dir / "dealpilot.db"),
