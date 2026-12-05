@@ -25,6 +25,7 @@ from .config import Settings
 from .db import Row, Store
 from .desk import PaymentDesk
 from .guard import Ctx
+from .onboarding import Onboarding
 from .money import fmt
 from .scheduler import Scheduler
 
@@ -112,12 +113,15 @@ class TelegramNotifier:
 
 
 class App:
-    def __init__(self, settings: Settings, store: Store, desk: PaymentDesk, agent: Agent, bot: Bot) -> None:
+    def __init__(
+        self, settings: Settings, store: Store, desk: PaymentDesk, agent: Agent, bot: Bot, onboarding: Onboarding
+    ) -> None:
         self.settings = settings
         self.store = store
         self.desk = desk
         self.agent = agent
         self.bot = bot
+        self.onboarding = onboarding
         self.scheduler: Scheduler | None = None
         self.bot_username = ""
 
@@ -156,7 +160,11 @@ class App:
 
     def owned_school(self, tg_id: int) -> Row | None:
         schools = self.store.schools_of_owner(tg_id)
-        return schools[0] if schools else None
+        if not schools:
+            return None
+        user = self.store.user(tg_id)
+        current = next((sc for sc in schools if user and sc["id"] == user["school_id"]), None)
+        return current or schools[0]
 
     def router(self) -> Router:
         r = Router()
@@ -274,6 +282,49 @@ class App:
                 await self.scheduler.tick()
                 await message.answer("Планировщик отработал.")
 
+        @r.message(Command("new"))
+        async def new_school(message: Message) -> None:
+            assert message.from_user is not None
+            await message.answer(self.onboarding.start(message.from_user.id))
+
+        @r.message(Command("cancel"))
+        async def cancel(message: Message) -> None:
+            assert message.from_user is not None
+            self.onboarding.cancel(message.from_user.id)
+            await message.answer("Подключение школы отменено.")
+
+        @r.message(Command("use"))
+        async def use_school(message: Message, command: CommandObject) -> None:
+            tg = message.from_user
+            assert tg is not None
+            schools = self.store.schools_of_owner(tg.id)
+            arg = (command.args or "").strip()
+            target = next((sc for sc in schools if arg.isdigit() and sc["id"] == int(arg)), None)
+            if target is None:
+                listing = "\n".join(f"/use {sc['id']} — {sc['name']}" for sc in schools) or "У вас нет школ. /new — подключить"
+                await message.answer("Ваши школы:\n" + listing)
+                return
+            self.store.set_user(tg.id, tg.full_name, "owner", target["id"])
+            await message.answer("Переключился.\n\n" + self.owner_help(target))
+
+        @r.callback_query(F.data.startswith("ob:"))
+        async def onboarding_buttons(callback: CallbackQuery) -> None:
+            tg = callback.from_user
+            await callback.answer()
+            if isinstance(callback.message, Message):
+                await callback.message.edit_reply_markup(reply_markup=None)
+            if callback.data == "ob:cancel":
+                self.onboarding.cancel(tg.id)
+                await self.bot.send_message(tg.id, "Подключение отменено.")
+                return
+            school_id = self.onboarding.finish(tg.id, tg.full_name)
+            if school_id is None:
+                await self.bot.send_message(tg.id, "Нечего подключать — начните заново: /new")
+                return
+            await self.bot.send_message(
+                tg.id, "🎉 Школа подключена. Агент уже принимает студентов.\n\n" + self.owner_help(self.store.school(school_id))
+            )
+
         @r.callback_query(F.data.startswith("ap:"))
         async def approval(callback: CallbackQuery) -> None:
             _, approval_id, choice = (callback.data or "ap:0:n").split(":")
@@ -289,6 +340,10 @@ class App:
         async def text(message: Message) -> None:
             tg = message.from_user
             assert tg is not None and message.text is not None
+            onboarding = self.onboarding.state(tg.id)
+            if onboarding:
+                await self.onboarding_step(message, onboarding["step"])
+                return
             user = self.store.user(tg.id)
             if user is None or not user["school_id"]:
                 own = self.owned_school(tg.id)
@@ -315,6 +370,28 @@ class App:
 
         return r
 
+    async def onboarding_step(self, message: Message, step: str) -> None:
+        tg = message.from_user
+        assert tg is not None and message.text is not None
+        if step == "token":
+            try:
+                await message.delete()  # токен не должен оставаться в переписке
+            except TelegramAPIError:
+                pass
+            async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
+                answer = await self.onboarding.accept_token(tg.id, message.text)
+            await self.bot.send_message(message.chat.id, answer)
+            return
+        live = LiveMessage(self.bot, message.chat.id)
+        await live.update("⏳ Разбираю описание школы и собираю каталог…")
+        async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
+            answer, confirm = await self.onboarding.accept_description(tg.id, message.text)
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Всё верно — подключить", callback_data="ob:ok"),
+            InlineKeyboardButton(text="✖️ Отмена", callback_data="ob:cancel"),
+        ]]) if confirm else None
+        await live.finish(answer, markup)
+
     def owner_help(self, school: Row | None) -> str:
         if school is None:
             return ""
@@ -323,7 +400,8 @@ class App:
             f"Ссылка для студентов: {self.school_link(school['id'])}\n\n"
             "Пишите вопросы обычным текстом: «кто не оплатил?», «сколько собрали за неделю?», «какие чеки не прошли?».\n"
             "Команды: /journal — журнал решений агента, /student — посмотреть глазами студента, "
-            "/owner — вернуться, /time +29d — перемотать часы (демо), /link — ссылка для студентов."
+            "/owner — вернуться, /time +29d — перемотать часы (демо), /link — ссылка для студентов, "
+            "/new — подключить ещё одну школу, /use — переключиться между школами."
         )
 
 

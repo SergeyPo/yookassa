@@ -11,6 +11,7 @@ from .config import Settings, TokenBox, load_settings
 from .db import Store
 from .desk import PaymentDesk
 from .models import SchoolConfig
+from .onboarding import Onboarding
 from .scheduler import Scheduler
 from .tools import ToolBox
 
@@ -52,7 +53,8 @@ async def main() -> None:
                   settings.llm_reasoning_effort, settings.llm_model_smart)
     bot = build_bot(settings.telegram_token)
     desk.notifier = TelegramNotifier(bot, store)
-    app = App(settings, store, desk, agent, bot)
+    onboarding = Onboarding(store, desk, tokens, agent.llm, agent.smart_model)
+    app = App(settings, store, desk, agent, bot, onboarding)
     desk.on_student_event = app.student_event
     scheduler = Scheduler(store, desk, settings.tick_seconds, app.summarize)
     await run_bot(app, scheduler)
