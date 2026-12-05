@@ -18,6 +18,7 @@ from .db import Row, Store
 from .guard import Ctx, Guard, Verdict
 from .mcp_gateway import McpError, McpGateway
 from .models import SchoolConfig
+from .sandbox import SandboxGateway, is_sandbox_id
 from .money import amount, fmt, from_amount
 
 log = logging.getLogger(__name__)
@@ -47,7 +48,8 @@ class PaymentDesk:
         self.tokens = tokens
         self.notifier: Notifier | None = None
         self.on_student_event: EventHook | None = None
-        self._gateways: dict[int, McpGateway] = {}
+        self._gateways: dict[int, Any] = {}
+        self.bot_username = ""  # для ссылок «оплаты» в тестовом режиме
         self._configs: dict[int, tuple[str, SchoolConfig]] = {}
 
     # --- школа ------------------------------------------------------------
@@ -63,13 +65,29 @@ class PaymentDesk:
         self._configs[school_id] = (school["config_json"], cfg)
         return cfg
 
-    def gateway(self, school_id: int) -> McpGateway:
+    def is_sandbox(self, school_id: int) -> bool:
+        school = self.store.school(school_id)
+        return bool(school) and not school["mcp_token_enc"]
+
+    def gateway(self, school_id: int):
+        """MCP ЮKassa школы, а если токена ещё нет — тестовый режим без денег."""
         if school_id not in self._gateways:
             school = self.store.school(school_id)
             if school is None:
                 raise KeyError(f"Школа {school_id} не найдена")
-            self._gateways[school_id] = McpGateway(self.mcp_url, self.tokens.open(school["mcp_token_enc"]))
+            if school["mcp_token_enc"]:
+                self._gateways[school_id] = McpGateway(self.mcp_url, self.tokens.open(school["mcp_token_enc"]))
+            else:
+                self._gateways[school_id] = SandboxGateway(self.store, school_id, self.bot_username)
         return self._gateways[school_id]
+
+    def attach_token(self, school_id: int, token: str) -> None:
+        """Перевод школы из тестового режима в рабочий: старые тестовые платежи больше не опрашиваем."""
+        self.store.set_school_token(school_id, self.tokens.seal(token))
+        self._gateways.pop(school_id, None)
+        for pay in self.store.unprocessed_payments():
+            if pay["school_id"] == school_id and is_sandbox_id(pay["id"]):
+                self.store.mark_payment_processed(pay["id"])
 
     def gateway_for_token(self, token: str) -> McpGateway:
         return McpGateway(self.mcp_url, token)

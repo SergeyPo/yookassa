@@ -40,7 +40,9 @@ async def test_questions_then_catalog_then_token(env):
 
     early, school_id = await ob.accept_token(555, "x" * 40, "Владелец")
     assert school_id is None  # токен — только после подтверждения каталога
-    assert "MCP-токен" in ob.approve_draft(555)
+    launch = ob.approve_draft(555)
+    assert "Тестовый режим" in launch.text
+    assert "MCP-токен" in ob.ask_token(555)
     done, school_id = await ob.accept_token(555, "t" * 40, "Владелец")
     assert school_id is not None and env.store.school(school_id)["owner_tg_id"] == 555
     assert ob.state(555) is None
@@ -70,5 +72,19 @@ async def test_edit_saves_new_config_for_owner(env):
     prompt = ob.start_edit(777, env.school_id)
     assert "Что изменить" in prompt.text
     await ob.accept_correction(777, "Python подорожал")
-    assert "сохранены" in ob.approve_draft(777)
+    assert "сохранены" in ob.approve_draft(777).text
     assert ob.state(777) is None
+
+
+async def test_launch_without_token(env):
+    ob = make(env)
+    ob.start(556)
+    for answer in ["Школа", "Курс", "возврат 14 дней", "@me", "УСН"]:
+        last = ob.answer(556, answer)
+    await ob.build_draft(556)
+    ob.approve_draft(556)
+    school_id = ob.launch_sandbox(556, "Владелец")
+    assert school_id and env.desk.is_sandbox(school_id)
+    assert "MCP-токен" in ob.start_attach(556, school_id)
+    msg, attached = await ob.accept_token(556, "t" * 40, "Владелец")
+    assert attached == school_id and not env.desk.is_sandbox(school_id)

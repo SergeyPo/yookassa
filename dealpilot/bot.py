@@ -157,6 +157,8 @@ class App:
     async def deliver(self, ctx: Ctx, live: LiveMessage, reply: Reply, pay_label: str = "Оплатить") -> None:
         """Финальный ответ: текст без меток + кнопки оплаты или виджет + карточка заказа."""
         text, widget = extract(reply.text)
+        if self.desk.is_sandbox(ctx.school_id) and pay_label == "Оплатить":
+            pay_label = "Оплатить (тест, без денег)"
         extra, markup = None, pay_keyboard(reply.urls, pay_label)
         if markup is None and widget and ctx.role == "student":
             extra, markup = self.widgets.build(ctx, widget)
@@ -222,6 +224,9 @@ class App:
             program = re.fullmatch(r"p(\d+)_([a-z0-9-]+)", arg)
             if program:
                 await self.show_program(message, int(program.group(1)), program.group(2))
+                return
+            if re.fullmatch(r"xi?[0-9a-f]{24}", arg):
+                await self.sandbox_page(message, arg)
                 return
             match = re.fullmatch(r"s(\d+)", arg)
             school = self.store.school(int(match.group(1))) if match else None
@@ -347,6 +352,37 @@ class App:
                 return
             await self.send_prompt(message.chat.id, self.onboarding.start_edit(message.from_user.id, own["id"]))
 
+        @r.message(Command("token"))
+        async def attach_token(message: Message) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if not own:
+                await message.answer("Сначала подключите школу: /new")
+                return
+            await message.answer(self.onboarding.start_attach(message.from_user.id, own["id"]))
+
+        @r.callback_query(F.data.startswith("sbx:"))
+        async def sandbox_pay(callback: CallbackQuery) -> None:
+            tg = callback.from_user
+            _, action, object_id = (callback.data or "sbx:no:").split(":")
+            pay = self.store.payment(object_id)
+            enrollment = self.store.enrollment(pay["enrollment_id"]) if pay and pay["enrollment_id"] else None
+            student = self.store.student(enrollment["student_id"]) if enrollment else None
+            if not (pay and student and student["tg_id"] == tg.id and self.desk.is_sandbox(pay["school_id"])):
+                await callback.answer("Платёж не найден")
+                return
+            await callback.answer()
+            gateway = self.desk.gateway(pay["school_id"])
+            done = gateway.mark_paid(object_id) if action == "pay" else gateway.mark_canceled(object_id)
+            if isinstance(callback.message, Message):
+                note = ("✓ Оплачено (тест)" if action == "pay" else "✖️ Отменено") if done else "Уже обработан"
+                try:
+                    await callback.message.edit_text(f"{callback.message.text}\n\n{note}", reply_markup=None)
+                except TelegramAPIError:
+                    pass
+            if done and self.scheduler:
+                await self.scheduler.tick()  # агент сразу увидит оплату и откроет модуль
+
         @r.message(Command("cancel"))
         async def cancel(message: Message) -> None:
             assert message.from_user is not None
@@ -384,8 +420,22 @@ class App:
             if callback.data == "ob:restart":
                 await self.send_prompt(tg.id, self.onboarding.start(tg.id))
                 return
-            text = self.onboarding.approve_draft(tg.id)
-            await self.bot.send_message(tg.id, text or "Нечего сохранять — начните заново: /new")
+            if callback.data == "ob:token":
+                text = self.onboarding.ask_token(tg.id)
+                await self.bot.send_message(tg.id, text or "Нечего подключать — начните заново: /new")
+                return
+            if callback.data == "ob:sandbox":
+                school_id = self.onboarding.launch_sandbox(tg.id, tg.full_name)
+                if school_id is None:
+                    await self.bot.send_message(tg.id, "Нечего запускать — начните заново: /new")
+                    return
+                await self.bot.send_message(
+                    tg.id, "🧪 Школа запущена в тестовом режиме: агент работает по-настоящему, оплата имитируется "
+                    "кнопкой, денег нет. Откройте ссылку для студентов или нажмите /student и пройдите покупку. "
+                    "Когда всё устроит — /token, чтобы подключить ЮKassa.\n\n" + self.owner_help(self.store.school(school_id)))
+                return
+            prompt = self.onboarding.approve_draft(tg.id)
+            await self.send_prompt(tg.id, prompt or Prompt("Нечего сохранять — начните заново: /new"))
 
         @r.callback_query(F.data.startswith("obq:"))
         async def onboarding_answer_button(callback: CallbackQuery) -> None:
@@ -470,8 +520,9 @@ class App:
                         sum_text = " " + fmt(from_amount(result["amount"]))
                     except (KeyError, ValueError):
                         sum_text = ""
+                    label = "Оплатить (тест, без денег)" if self.desk.is_sandbox(school_id) else "Оплатить"
                     await live.finish(f"Ссылка на оплату{sum_text} готова. Доступ откроется сразу после оплаты.",
-                                      pay_keyboard([url]))
+                                      pay_keyboard([url], label))
                 else:
                     await live.finish(result.get("error") or "Не получилось создать платёж, попробуйте ещё раз.", None)
                 return
@@ -530,6 +581,21 @@ class App:
             await self.run_agent(ctx, message.chat.id, message.text)
 
         return r
+
+    async def sandbox_page(self, message: Message, object_id: str) -> None:
+        pay = self.store.payment(object_id)
+        if pay is None or not self.desk.is_sandbox(pay["school_id"]):
+            await message.answer("Платёж не найден.")
+            return
+        await message.answer(
+            f"🧪 Тестовая оплата {fmt(pay['amount'])} — денег не списываем.\n"
+            "Так школа проверяет сценарий до подключения ЮKassa. В рабочем режиме здесь откроется страница "
+            "оплаты ЮKassa с картой, СБП и другими способами.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="✅ Оплатить (тест)", callback_data=f"sbx:pay:{object_id}")],
+                [InlineKeyboardButton(text="✖️ Отказаться", callback_data=f"sbx:no:{object_id}")],
+            ]),
+        )
 
     def demo_school_id(self) -> int | None:
         value = self.store.get_setting("demo_school_id")
@@ -633,21 +699,25 @@ class App:
         if step == "building":
             await message.answer("⏳ Ещё собираю каталог, подождите несколько секунд.")
             return
+        if step == "launch":
+            prompt = self.onboarding.resume(tg.id)
+            if prompt:
+                await self.send_prompt(message.chat.id, prompt)
+            return
         if step == "token":
             try:
                 await message.delete()  # токен не должен оставаться в переписке
             except TelegramAPIError:
                 pass
+            attach = (self.onboarding.state(tg.id) or {}).get("mode") == "attach"
             async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
                 answer, school_id = await self.onboarding.accept_token(tg.id, message.text, tg.full_name)
             if school_id is None:
                 await self.bot.send_message(message.chat.id, answer)
                 return
+            head = "" if attach else "\n\n🎉 Школа подключена, агент уже принимает студентов."
             await self.bot.send_message(
-                message.chat.id,
-                f"{answer}\n\n🎉 Школа подключена, агент уже принимает студентов.\n\n"
-                + self.owner_help(self.store.school(school_id)),
-            )
+                message.chat.id, f"{answer}{head}\n\n" + self.owner_help(self.store.school(school_id)))
             return
         live = LiveMessage(self.bot, message.chat.id)
         await live.update("⏳ Применяю изменения к каталогу…")
@@ -658,8 +728,10 @@ class App:
     def owner_help(self, school: Row | None) -> str:
         if school is None:
             return ""
+        mode = ("🧪 Тестовый режим: оплата имитируется, денег нет. Подключить ЮKassa — /token.\n"
+                if not school["mcp_token_enc"] else "Режим: рабочий, платежи через MCP ЮKassa.\n")
         return (
-            f"Школа «{school['name']}».\n"
+            f"Школа «{school['name']}».\n{mode}"
             f"Ссылка для студентов: {self.school_link(school['id'])}\n\n"
             "Пишите вопросы обычным текстом: «кто не оплатил?», «сколько собрали за неделю?», «какие чеки не прошли?».\n"
             "Команды: /journal — журнал решений агента, /student — посмотреть глазами студента, "
@@ -678,11 +750,13 @@ async def run_bot(app: App, scheduler: Scheduler) -> None:
     me = await app.bot.get_me()
     app.bot_username = me.username or ""
     app.widgets.bot_username = app.bot_username
+    app.desk.bot_username = app.bot_username
     await app.bot.set_my_commands([
         BotCommand(command="start", description="Начать: демо-школа или подключение своей"),
         BotCommand(command="new", description="Подключить свою школу"),
         BotCommand(command="owner", description="Режим владельца школы"),
         BotCommand(command="edit", description="Изменить курсы, цены и правила школы"),
+        BotCommand(command="token", description="Подключить MCP-токен ЮKassa"),
         BotCommand(command="student", description="Посмотреть бота глазами студента"),
         BotCommand(command="help", description="Что умеет бот"),
     ])

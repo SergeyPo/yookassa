@@ -191,6 +191,10 @@ class Store:
             (key, value),
         )
 
+    def settings_with_prefix(self, prefix: str) -> list[str]:
+        rows = self._all("SELECT value FROM settings WHERE key LIKE ? AND value != ''", (prefix + "%",))
+        return [r["value"] for r in rows]
+
     def now(self) -> datetime:
         """Текущее время с учётом сдвига для демо («перемотка»)."""
         offset = int(self.get_setting("clock_offset_seconds", "0") or 0)
@@ -222,6 +226,9 @@ class Store:
             "UPDATE schools SET owner_tg_id = ? WHERE id = ? AND owner_tg_id = 0", (owner_tg_id, school_id)
         )
         return cur.rowcount == 1
+
+    def set_school_token(self, school_id: int, token_enc: str) -> None:
+        self._exec("UPDATE schools SET mcp_token_enc = ? WHERE id = ?", (token_enc, school_id))
 
     def school(self, school_id: int) -> Row | None:
         return self._one("SELECT * FROM schools WHERE id = ?", (school_id,))

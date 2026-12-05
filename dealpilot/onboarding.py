@@ -232,7 +232,9 @@ class Onboarding:
         step = state.get("step", "")
         if step.startswith("q"):
             return f"вопрос {int(step[1:]) + 1} из {len(QUESTIONS)}"
-        return {"confirm": "проверка каталога", "token": "ввод MCP-токена"}.get(step)
+        if state.get("mode") == "attach":
+            return None
+        return {"confirm": "проверка каталога", "launch": "запуск", "token": "ввод MCP-токена"}.get(step)
 
     # --- анкета -------------------------------------------------------------
 
@@ -258,6 +260,10 @@ class Onboarding:
         if step == "confirm" and state.get("draft"):
             cfg = SchoolConfig.model_validate(state["draft"])
             return self.confirm_prompt(cfg, state.get("assumptions", []), state.get("mode") == "edit")
+        if step == "launch":
+            state["step"] = "confirm"
+            self._save(tg_id, state)
+            return self.approve_draft(tg_id)
         if step == "token":
             return Prompt(self.token_text())
         return None
@@ -346,8 +352,8 @@ class Onboarding:
             "Сообщение с токеном я сразу удалю из чата, токен хранится зашифрованным."
         )
 
-    def approve_draft(self, tg_id: int) -> str | None:
-        """Каталог подтверждён. При подключении — просим токен; при /edit — сохраняем."""
+    def approve_draft(self, tg_id: int) -> Prompt | None:
+        """Каталог подтверждён. При /edit — сохраняем; при подключении — выбор: тест или токен."""
         state = self.state(tg_id)
         if not state or state.get("step") != "confirm":
             return None
@@ -356,20 +362,52 @@ class Onboarding:
             school = self.store.school(state["school_id"])
             if school is None or school["owner_tg_id"] != tg_id:
                 self._save(tg_id, None)
-                return "Школа не найдена."
+                return Prompt("Школа не найдена.")
             self.store.update_school_config(school["id"], cfg.name, cfg.model_dump_json())
             self.store.log("owner", "school_edited", "Владелец изменил каталог и правила", school["id"])
             self._save(tg_id, None)
-            return ("✅ Изменения сохранены. Новые цены и правила действуют для новых записей; у уже "
-                    "оформленных студентов график и суммы не меняются.")
+            return Prompt("✅ Изменения сохранены. Новые цены и правила действуют для новых записей; у уже "
+                          "оформленных студентов график и суммы не меняются.")
+        state["step"] = "launch"
+        self._save(tg_id, state)
+        return Prompt(
+            "Каталог готов ✅\n\nКак запустить школу?\n"
+            "• Тестовый режим — без ЮKassa и без денег: агент работает по-настоящему, а оплата имитируется "
+            "кнопкой. Удобно проверить всё глазами студента. Подключить ЮKassa можно потом командой /token.\n"
+            "• Рабочий режим — сразу с MCP-токеном магазина ЮKassa (тестовым или настоящим).",
+            [[("🧪 Запустить в тестовом режиме", "ob:sandbox")], [("🔑 Ввести MCP-токен", "ob:token")]],
+        )
+
+    def ask_token(self, tg_id: int) -> str | None:
+        state = self.state(tg_id)
+        if not state or state.get("step") not in ("launch", "token"):
+            return None
         state["step"] = "token"
         self._save(tg_id, state)
         return self.token_text()
 
+    def launch_sandbox(self, tg_id: int, owner_name: str | None) -> int | None:
+        """Создать школу без токена: тестовый режим, платежи имитируются."""
+        state = self.state(tg_id)
+        if not state or state.get("step") not in ("launch", "token") or "draft" not in state:
+            return None
+        cfg = SchoolConfig.model_validate(state["draft"])
+        school_id = self.store.create_school(cfg.name, tg_id, "", cfg.model_dump_json())
+        self.store.log("owner", "school_created", f"Школа «{cfg.name}» запущена в тестовом режиме", school_id)
+        self.store.set_user(tg_id, owner_name, "owner", school_id)
+        self._save(tg_id, None)
+        return school_id
+
+    def start_attach(self, tg_id: int, school_id: int) -> str:
+        """/token: подключить ЮKassa к школе в тестовом режиме (или заменить токен)."""
+        self._save(tg_id, {"mode": "attach", "school_id": school_id, "step": "token"})
+        return self.token_text().replace("Каталог готов ✅\n\nПоследний шаг. ", "")
+
     async def accept_token(self, tg_id: int, token: str, owner_name: str | None) -> tuple[str, int | None]:
         """Проверяет токен в ЮKassa и создаёт школу. Возвращает (сообщение, id школы)."""
         state = self.state(tg_id)
-        if not state or state.get("step") != "token" or "draft" not in state:
+        attach = bool(state and state.get("mode") == "attach")
+        if not state or state.get("step") != "token" or ("draft" not in state and not attach):
             return "Сначала соберём каталог: /new", None
         token = token.strip()
         if len(token) < 20 or " " in token:
@@ -381,6 +419,17 @@ class Onboarding:
         missing = {"create_payment", "get_payment"} - {t["name"] for t in tools}
         if missing:
             return f"Токен работает, но не хватает инструментов: {', '.join(sorted(missing))}.", None
+        if attach:
+            school = self.store.school(state["school_id"])
+            if school is None or school["owner_tg_id"] != tg_id:
+                self._save(tg_id, None)
+                return "Школа не найдена.", None
+            self.desk.attach_token(school["id"], token)
+            self.store.log("owner", "token_attached", f"Подключён MCP-токен ЮKassa, инструментов: {len(tools)}",
+                           school["id"])
+            self._save(tg_id, None)
+            return (f"✅ Токен работает: ЮKassa открыла агенту {len(tools)} инструментов. Школа переведена в "
+                    "рабочий режим — дальше платежи идут через ЮKassa."), school["id"]
         cfg = SchoolConfig.model_validate(state["draft"])
         school_id = self.store.create_school(cfg.name, tg_id, self.tokens.seal(token), cfg.model_dump_json())
         self.store.log("owner", "school_created",
