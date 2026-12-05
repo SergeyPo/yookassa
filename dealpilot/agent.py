@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from openai import APIError, AsyncOpenAI
 
@@ -19,6 +19,29 @@ log = logging.getLogger(__name__)
 MAX_STEPS = 8
 FALLBACK = "Извините, сейчас не получается ответить. Попробуйте, пожалуйста, через минуту."
 
+# Что видит пользователь, пока агент вызывает инструмент.
+TOOL_STATUS = {
+    "save_contact": "Сохраняю контакт для чека",
+    "start_enrollment": "Оформляю запись и график платежей",
+    "create_payment": "Создаю платёж в ЮKassa",
+    "get_payment": "Проверяю платёж в ЮKassa",
+    "create_invoice": "Выставляю счёт в ЮKassa",
+    "get_invoice": "Проверяю счёт в ЮKassa",
+    "create_refund": "Готовлю заявку на возврат",
+    "refund_info": "Считаю возврат по правилам школы",
+    "defer_payment": "Переношу платёж",
+    "escalate_to_human": "Передаю вопрос куратору",
+    "get_payments": "Смотрю платежи в ЮKassa",
+    "get_refunds": "Смотрю возвраты в ЮKassa",
+    "get_refund": "Смотрю возврат в ЮKassa",
+    "get_receipts": "Проверяю чеки",
+    "school_overview": "Собираю сводку по школе",
+    "recent_journal": "Смотрю журнал решений",
+}
+
+# Колбэк для «живого» сообщения: текущий текст для показа пользователю.
+Progress = Callable[[str], Awaitable[None]]
+
 
 @dataclass
 class Reply:
@@ -27,18 +50,22 @@ class Reply:
 
 
 class Agent:
-    def __init__(self, store: Store, toolbox: ToolBox, base_url: str, api_key: str, model: str) -> None:
+    def __init__(
+        self, store: Store, toolbox: ToolBox, base_url: str, api_key: str, model: str,
+        reasoning_effort: str | None = None,
+    ) -> None:
         self.store = store
         self.toolbox = toolbox
         self.model = model
+        self.extra_body = {"reasoning_effort": reasoning_effort} if reasoning_effort else None
         self.llm = AsyncOpenAI(base_url=base_url, api_key=api_key, timeout=90, max_retries=2)
 
     # --- точки входа --------------------------------------------------------
 
-    async def reply(self, ctx: Ctx, text: str) -> Reply:
+    async def reply(self, ctx: Ctx, text: str, progress: Progress | None = None) -> Reply:
         """Ответ на сообщение студента или владельца."""
         self.store.add_message(ctx.school_id, ctx.tg_id, "user", text)
-        result = await self._run(ctx, text)
+        result = await self._run(ctx, text, progress)
         self.store.add_message(ctx.school_id, ctx.tg_id, "assistant", result.text)
         return result
 
@@ -63,6 +90,7 @@ class Agent:
         try:
             resp = await self.llm.chat.completions.create(
                 model=self.model,
+                extra_body=self.extra_body,
                 messages=[
                     {"role": "system", "content": prompts.curator_summary_system()},
                     {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
@@ -84,7 +112,39 @@ class Agent:
         ctx.student = self.store.student(ctx.student["id"])
         return prompts.student_system(ctx.cfg, billing.student_snapshot(self.store, ctx.cfg, ctx.student), now)
 
-    async def _run(self, ctx: Ctx, last_user_text: str) -> Reply:
+    async def _complete(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], progress: Progress | None
+    ) -> tuple[str, list[dict[str, str]], str | None]:
+        """Один шаг модели в потоковом режиме: (текст, вызовы инструментов, finish_reason)."""
+        stream = await self.llm.chat.completions.create(
+            model=self.model, messages=messages, tools=tools, max_tokens=1500, stream=True,
+            extra_body=self.extra_body,
+        )
+        text: list[str] = []
+        calls: dict[int, dict[str, str]] = {}
+        finish: str | None = None
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            choice = chunk.choices[0]
+            delta = choice.delta
+            if delta.content:
+                text.append(delta.content)
+                if progress and not calls:
+                    await progress("".join(text))
+            for tc in delta.tool_calls or []:
+                slot = calls.setdefault(tc.index, {"id": "", "name": "", "arguments": ""})
+                if tc.id:
+                    slot["id"] = tc.id
+                if tc.function and tc.function.name:
+                    slot["name"] = tc.function.name
+                if tc.function and tc.function.arguments:
+                    slot["arguments"] += tc.function.arguments
+            if choice.finish_reason:
+                finish = choice.finish_reason
+        return "".join(text).strip(), [calls[i] for i in sorted(calls)], finish
+
+    async def _run(self, ctx: Ctx, last_user_text: str, progress: Progress | None = None) -> Reply:
         history = self.store.recent_messages(ctx.school_id, ctx.tg_id, limit=16)
         messages: list[dict[str, Any]] = [{"role": "system", "content": self._system(ctx)}]
         messages += [{"role": m["role"], "content": m["content"]} for m in history]
@@ -98,43 +158,39 @@ class Agent:
         student_id = ctx.student["id"] if ctx.student else None
         urls: list[str] = []
         empty_retry = False
-        for _ in range(MAX_STEPS):
+        for step in range(MAX_STEPS):
             try:
-                resp = await self.llm.chat.completions.create(
-                    model=self.model, messages=messages, tools=tools, max_tokens=1500
-                )
+                text, calls, finish = await self._complete(messages, tools, progress)
             except APIError as exc:
                 log.warning("LLM error: %s", exc)
                 self.store.log("agent", "llm_error", str(exc)[:300], ctx.school_id, student_id)
                 return Reply(FALLBACK, urls)
-            msg = resp.choices[0].message
-            calls = msg.tool_calls or []
             if not calls:
-                text = (msg.content or "").strip()
                 if not text:
-                    reason = resp.choices[0].finish_reason
-                    self.store.log("agent", "llm_empty", f"Пустой ответ модели (finish_reason={reason})",
+                    self.store.log("agent", "llm_empty", f"Пустой ответ модели (finish_reason={finish})",
                                    ctx.school_id, student_id)
-                    if reason == "length" or (_ < MAX_STEPS - 1 and not empty_retry):
+                    if finish == "length" or (step < MAX_STEPS - 1 and not empty_retry):
                         empty_retry = True
                         messages.append({"role": "user", "content": "Ответь пользователю по существу, коротко."})
                         continue
                 return Reply(text or FALLBACK, urls)
-            if msg.content:
-                self.store.log("agent", "thought", msg.content.strip()[:500], ctx.school_id, student_id)
+            if text:
+                self.store.log("agent", "thought", text[:500], ctx.school_id, student_id)
             messages.append({
                 "role": "assistant",
-                "content": msg.content or "",
+                "content": text,
                 "tool_calls": [
-                    {"id": c.id, "type": "function",
-                     "function": {"name": c.function.name, "arguments": c.function.arguments or "{}"}}
+                    {"id": c["id"], "type": "function",
+                     "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
                     for c in calls
                 ],
             })
             for call in calls:
-                name = call.function.name
+                name = call["name"]
+                if progress:
+                    await progress(f"⏳ {TOOL_STATUS.get(name, 'Работаю')}…")
                 try:
-                    args = json.loads(call.function.arguments or "{}")
+                    args = json.loads(call["arguments"] or "{}")
                     if not isinstance(args, dict):
                         raise ValueError("аргументы должны быть объектом")
                 except ValueError as exc:
@@ -145,6 +201,6 @@ class Agent:
                 for key in ("confirmation_url", "url"):
                     if isinstance(result.get(key), str) and result[key] not in urls:
                         urls.append(result[key])
-                messages.append({"role": "tool", "tool_call_id": call.id, "content": tool_result_text(result)})
+                messages.append({"role": "tool", "tool_call_id": call["id"], "content": tool_result_text(result)})
         self.store.log("agent", "llm_error", "Превышено число шагов", ctx.school_id, student_id)
         return Reply(FALLBACK, urls)

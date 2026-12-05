@@ -48,7 +48,8 @@ async def main() -> None:
     seed_demo_school(settings, store, tokens)
 
     desk = PaymentDesk(store, settings.mcp_url, tokens)
-    agent = Agent(store, ToolBox(store, desk), settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+    agent = Agent(store, ToolBox(store, desk), settings.llm_base_url, settings.llm_api_key, settings.llm_model,
+                  settings.llm_reasoning_effort)
     bot = build_bot(settings.telegram_token)
     desk.notifier = TelegramNotifier(bot, store)
     app = App(settings, store, desk, agent, bot)

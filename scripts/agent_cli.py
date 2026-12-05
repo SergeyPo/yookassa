@@ -67,7 +67,8 @@ async def main() -> None:
     school = store.schools()[0]
     desk = PaymentDesk(store, settings.mcp_url, tokens)
     desk.notifier = PrintNotifier()
-    agent = Agent(store, ToolBox(store, desk), settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+    agent = Agent(store, ToolBox(store, desk), settings.llm_base_url, settings.llm_api_key, settings.llm_model,
+                  settings.llm_reasoning_effort)
     cfg = desk.config(school["id"])
     student = store.ensure_student(school["id"], STUDENT_TG, "Тестовый студент")
 
@@ -98,7 +99,16 @@ async def main() -> None:
         ctx = (Ctx("owner", school["id"], cfg, OWNER_TG) if a.owner
                else Ctx("student", school["id"], cfg, STUDENT_TG, store.student(student["id"])))
         print(f"\n👤 {'ВЛАДЕЛЕЦ' if a.owner else 'СТУДЕНТ'}: {text}")
-        reply = await agent.reply(ctx, text)
+        statuses: list[str] = []
+
+        async def progress(shown: str) -> None:
+            if shown.startswith("⏳") and shown not in statuses:
+                statuses.append(shown)
+                print(f"   {shown}")
+
+        t0 = asyncio.get_running_loop().time()
+        reply = await agent.reply(ctx, text, progress)
+        print(f"   ⏱ {asyncio.get_running_loop().time() - t0:.1f} с")
         print(f"🤖 АГЕНТ: {reply.text}" + "".join(f"\n[кнопка] {u}" for u in reply.urls))
 
     rows = store.journal(school["id"], limit=a.journal or 200, after_id=0 if a.journal else since)

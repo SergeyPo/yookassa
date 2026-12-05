@@ -9,17 +9,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from datetime import timedelta
 
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from aiogram.utils.chat_action import ChatActionSender
 
 from . import billing
-from .agent import Agent, Reply
+from .agent import Agent
 from .config import Settings
 from .db import Row, Store
 from .desk import PaymentDesk
@@ -44,6 +45,44 @@ def approval_keyboard(approval_id: int) -> InlineKeyboardMarkup:
         InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"ap:{approval_id}:y"),
         InlineKeyboardButton(text="✖️ Отклонить", callback_data=f"ap:{approval_id}:n"),
     ]])
+
+
+class LiveMessage:
+    """Одно сообщение, которое обновляется по мере работы агента: статус инструмента, затем ответ."""
+
+    MIN_INTERVAL = 0.8
+
+    def __init__(self, bot: Bot, chat_id: int) -> None:
+        self.bot = bot
+        self.chat_id = chat_id
+        self.message: Message | None = None
+        self.shown = ""
+        self.last = 0.0
+
+    async def update(self, text: str) -> None:
+        text = text.strip()[:TG_LIMIT]
+        if not text or text == self.shown:
+            return
+        if self.message is not None and time.monotonic() - self.last < self.MIN_INTERVAL:
+            return
+        await self._show(text)
+
+    async def finish(self, text: str, markup: InlineKeyboardMarkup | None) -> None:
+        await self._show(text.strip()[:TG_LIMIT] or "…", markup, final=True)
+
+    async def _show(self, text: str, markup: InlineKeyboardMarkup | None = None, final: bool = False) -> None:
+        try:
+            if self.message is None:
+                self.message = await self.bot.send_message(self.chat_id, text, reply_markup=markup)
+            elif text != self.shown or (final and markup is not None):
+                await self.message.edit_text(text, reply_markup=markup)
+            self.shown = text
+            self.last = time.monotonic()
+        except TelegramBadRequest as exc:
+            if "not modified" not in str(exc):
+                log.warning("Не удалось обновить сообщение: %s", exc)
+        except TelegramAPIError as exc:
+            log.warning("Не удалось отправить сообщение: %s", exc)
 
 
 class TelegramNotifier:
@@ -118,9 +157,6 @@ class App:
     def owned_school(self, tg_id: int) -> Row | None:
         schools = self.store.schools_of_owner(tg_id)
         return schools[0] if schools else None
-
-    async def answer(self, message: Message, reply: Reply) -> None:
-        await message.answer(reply.text[:TG_LIMIT], reply_markup=pay_keyboard(reply.urls))
 
     def router(self) -> Router:
         r = Router()
@@ -263,17 +299,19 @@ class App:
                     await message.answer("Откройте бота по ссылке вашей школы.")
                     return
             assert user is not None
+            if user["mode"] == "owner":
+                own = self.owned_school(tg.id)
+                if not own:
+                    await message.answer("Вы не владелец школы.")
+                    return
+                ctx = self.owner_ctx(own)
+            else:
+                student = self.store.ensure_student(user["school_id"], tg.id, tg.full_name)
+                ctx = self.student_ctx(user["school_id"], student)
+            live = LiveMessage(self.bot, message.chat.id)
             async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
-                if user["mode"] == "owner":
-                    own = self.owned_school(tg.id)
-                    if not own:
-                        await message.answer("Вы не владелец школы.")
-                        return
-                    reply = await self.agent.reply(self.owner_ctx(own), message.text)
-                else:
-                    student = self.store.ensure_student(user["school_id"], tg.id, tg.full_name)
-                    reply = await self.agent.reply(self.student_ctx(user["school_id"], student), message.text)
-            await self.answer(message, reply)
+                reply = await self.agent.reply(ctx, message.text, live.update)
+            await live.finish(reply.text, pay_keyboard(reply.urls))
 
         return r
 
