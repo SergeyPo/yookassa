@@ -60,6 +60,8 @@ STUDENT_TOOLS = [
             "autopay_consent": {"type": "boolean",
                                 "description": "true только если студент явно согласился на автосписания "
                                                "следующих модулей с карты"},
+            "email": {"type": "string", "description": "Email для чека, если студент его только что назвал"},
+            "phone": {"type": "string", "description": "Телефон для чека, если студент его только что назвал"},
         },
         ["course_id", "plan", "autopay_consent"]),
     _fn("defer_payment", "Перенести ближайший неоплаченный платёж на несколько дней (в пределах правил школы).",
@@ -145,9 +147,14 @@ class ToolBox:
         return {"ok": True}
 
     async def _student_start_enrollment(
-        self, ctx: Ctx, course_id: str, plan: str, autopay_consent: bool = False
+        self, ctx: Ctx, course_id: str, plan: str, autopay_consent: bool = False,
+        email: str | None = None, phone: str | None = None,
     ) -> dict[str, Any]:
         assert ctx.student is not None
+        if email or phone:
+            saved = await self._student_save_contact(ctx, email=email, phone=phone)
+            if "error" in saved:
+                return saved
         self._fresh_student(ctx)
         course = ctx.cfg.course(course_id)
         if course is None:
