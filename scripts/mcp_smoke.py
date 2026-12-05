@@ -108,7 +108,7 @@ def build_call(args: argparse.Namespace) -> tuple[str | None, dict[str, Any] | N
                 "receipt": receipt(args.amount),
             }
         case "refunds":
-            return "get_refunds_list", {"payment_id": args.payment_id}
+            return "get_refunds", {"payment_id": args.payment_id}
         case "receipts":
             return "get_receipts", {"payment_id": args.payment_id}
         case "receipts-refund":
