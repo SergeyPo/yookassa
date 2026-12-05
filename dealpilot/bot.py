@@ -34,7 +34,7 @@ from .db import Row, Store
 from .desk import PaymentDesk
 from .guard import Ctx
 from .money import fmt, from_amount
-from .onboarding import Onboarding
+from .onboarding import Onboarding, Prompt
 from .scheduler import Scheduler
 from .widgets import Widgets, extract, program_text
 
@@ -336,13 +336,22 @@ class App:
         @r.message(Command("new"))
         async def new_school(message: Message) -> None:
             assert message.from_user is not None
-            await message.answer(self.onboarding.start(message.from_user.id))
+            await self.begin_onboarding(message.from_user.id)
+
+        @r.message(Command("edit"))
+        async def edit_school(message: Message) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if not own:
+                await message.answer("Редактировать можно свою школу. Подключить: /new")
+                return
+            await self.send_prompt(message.chat.id, self.onboarding.start_edit(message.from_user.id, own["id"]))
 
         @r.message(Command("cancel"))
         async def cancel(message: Message) -> None:
             assert message.from_user is not None
             self.onboarding.cancel(message.from_user.id)
-            await message.answer("Подключение школы отменено.")
+            await message.answer("Отменено.")
 
         @r.message(Command("use"))
         async def use_school(message: Message, command: CommandObject) -> None:
@@ -366,17 +375,47 @@ class App:
                 await callback.message.edit_reply_markup(reply_markup=None)
             if callback.data == "ob:cancel":
                 self.onboarding.cancel(tg.id)
-                await self.bot.send_message(tg.id, "Подключение отменено.")
+                await self.bot.send_message(tg.id, "Отменено.")
                 return
-            prompt = self.onboarding.approve_draft(tg.id)
-            await self.bot.send_message(tg.id, prompt or "Нечего подключать — начните заново: /new")
+            if callback.data == "ob:resume":
+                prompt = self.onboarding.resume(tg.id)
+                await self.send_prompt(tg.id, prompt or self.onboarding.start(tg.id))
+                return
+            if callback.data == "ob:restart":
+                await self.send_prompt(tg.id, self.onboarding.start(tg.id))
+                return
+            text = self.onboarding.approve_draft(tg.id)
+            await self.bot.send_message(tg.id, text or "Нечего сохранять — начните заново: /new")
+
+        @r.callback_query(F.data.startswith("obq:"))
+        async def onboarding_answer_button(callback: CallbackQuery) -> None:
+            tg = callback.from_user
+            await callback.answer()
+            _, index, choice = (callback.data or "obq:0:0").split(":")
+            state = self.onboarding.state(tg.id)
+            if not state or state.get("step") != f"q{index}":
+                return  # кнопка от старого вопроса
+            value = self.onboarding.button_value(int(index), choice)
+            if isinstance(callback.message, Message) and value != "@back":
+                label = next((b.text for row in (callback.message.reply_markup.inline_keyboard
+                                                 if callback.message.reply_markup else [])
+                              for b in row if b.callback_data == callback.data), "")
+                try:
+                    await callback.message.edit_text(f"{callback.message.text}\n\n✓ {label}"[:TG_LIMIT],
+                                                     reply_markup=None)
+                except TelegramAPIError:
+                    pass
+            contact = f"Telegram @{tg.username}" if tg.username else (tg.full_name or "")
+            prompt = self.onboarding.answer(tg.id, value, contact)
+            if prompt:
+                await self.send_prompt(tg.id, prompt)
 
         @r.callback_query(F.data.startswith("land:"))
         async def landing_buttons(callback: CallbackQuery) -> None:
             tg = callback.from_user
             await callback.answer()
             if callback.data == "land:new":
-                await self.bot.send_message(tg.id, self.onboarding.start(tg.id))
+                await self.begin_onboarding(tg.id)
                 return
             school_id = int(callback.data.split(":")[2]) if callback.data.startswith("land:school:") else \
                 self.demo_school_id()
@@ -502,7 +541,12 @@ class App:
         demo = self.demo_school_id()
         if demo and self.store.school(demo):
             rows.append([InlineKeyboardButton(text="🎓 Посмотреть демо-школу", callback_data="land:demo")])
-        rows.append([InlineKeyboardButton(text="🏫 Подключить свою школу", callback_data="land:new")])
+        where = self.onboarding.unfinished(tg_id)
+        if where:
+            rows.append([InlineKeyboardButton(text=f"▶️ Продолжить подключение школы ({where})",
+                                              callback_data="ob:resume")])
+        else:
+            rows.append([InlineKeyboardButton(text="🏫 Подключить свою школу", callback_data="land:new")])
         user = self.store.user(tg_id)
         if user and user["school_id"] and user["school_id"] != demo:
             school = self.store.school(user["school_id"])
@@ -546,9 +590,49 @@ class App:
         await message.answer(program_text(course),
                              reply_markup=self.widgets.choose_course_keyboard(tg.id, school_id, course))
 
+    async def send_prompt(self, chat_id: int, prompt: Prompt) -> None:
+        """Шаг анкеты: текст с кнопками; если ответы собраны — строим каталог с живым статусом."""
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=label, callback_data=data) for label, data in row] for row in prompt.buttons
+        ]) if prompt.buttons else None
+        if not prompt.build:
+            await self._send(chat_id, prompt.text, markup)
+            return
+        live = LiveMessage(self.bot, chat_id)
+        await live.update(prompt.text)
+        async with ChatActionSender.typing(bot=self.bot, chat_id=chat_id):
+            result = await self.onboarding.build_draft(chat_id)
+        await self.finish_prompt(live, result)
+
+    async def finish_prompt(self, live: LiveMessage, prompt: Prompt) -> None:
+        markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=label, callback_data=data) for label, data in row] for row in prompt.buttons
+        ]) if prompt.buttons else None
+        await live.finish(prompt.text, markup)
+
+    async def begin_onboarding(self, tg_id: int) -> None:
+        where = self.onboarding.unfinished(tg_id)
+        if where:
+            await self._send(tg_id, f"У вас есть незаконченное подключение школы ({where}). Продолжим?",
+                             InlineKeyboardMarkup(inline_keyboard=[
+                                 [InlineKeyboardButton(text="▶️ Продолжить", callback_data="ob:resume")],
+                                 [InlineKeyboardButton(text="↺ Начать заново", callback_data="ob:restart")],
+                             ]))
+            return
+        await self.send_prompt(tg_id, self.onboarding.start(tg_id))
+
     async def onboarding_step(self, message: Message, step: str) -> None:
         tg = message.from_user
         assert tg is not None and message.text is not None
+        if step.startswith("q"):
+            contact = f"Telegram @{tg.username}" if tg.username else (tg.full_name or "")
+            prompt = self.onboarding.answer(tg.id, message.text, contact)
+            if prompt:
+                await self.send_prompt(message.chat.id, prompt)
+            return
+        if step == "building":
+            await message.answer("⏳ Ещё собираю каталог, подождите несколько секунд.")
+            return
         if step == "token":
             try:
                 await message.delete()  # токен не должен оставаться в переписке
@@ -566,14 +650,10 @@ class App:
             )
             return
         live = LiveMessage(self.bot, message.chat.id)
-        await live.update("⏳ Разбираю описание школы и собираю каталог…")
+        await live.update("⏳ Применяю изменения к каталогу…")
         async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
-            answer, confirm = await self.onboarding.accept_description(tg.id, message.text)
-        markup = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Всё верно — дальше", callback_data="ob:ok"),
-            InlineKeyboardButton(text="✖️ Отмена", callback_data="ob:cancel"),
-        ]]) if confirm else None
-        await live.finish(answer, markup)
+            prompt = await self.onboarding.accept_correction(tg.id, message.text)
+        await self.finish_prompt(live, prompt)
 
     def owner_help(self, school: Row | None) -> str:
         if school is None:
@@ -584,7 +664,8 @@ class App:
             "Пишите вопросы обычным текстом: «кто не оплатил?», «сколько собрали за неделю?», «какие чеки не прошли?».\n"
             "Команды: /journal — журнал решений агента, /student — посмотреть глазами студента, "
             "/owner — вернуться, /time +29d — перемотать часы (демо), /link — ссылка для студентов, "
-            "/weblog — журнал решений в браузере, /new — подключить ещё одну школу, /use — переключиться между школами."
+            "/edit — изменить курсы, цены и правила, /weblog — журнал решений в браузере, "
+            "/new — подключить ещё одну школу, /use — переключиться между школами."
         )
 
 
@@ -601,6 +682,7 @@ async def run_bot(app: App, scheduler: Scheduler) -> None:
         BotCommand(command="start", description="Начать: демо-школа или подключение своей"),
         BotCommand(command="new", description="Подключить свою школу"),
         BotCommand(command="owner", description="Режим владельца школы"),
+        BotCommand(command="edit", description="Изменить курсы, цены и правила школы"),
         BotCommand(command="student", description="Посмотреть бота глазами студента"),
         BotCommand(command="help", description="Что умеет бот"),
     ])

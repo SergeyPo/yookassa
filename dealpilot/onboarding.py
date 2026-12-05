@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 from openai import APIError, AsyncOpenAI
 from pydantic import ValidationError
 
 from .config import TokenBox
-from .db import Store
+from .db import Store, iso, parse
 from .desk import PaymentDesk
 from .mcp_gateway import McpError
 from .models import SchoolConfig
@@ -135,6 +137,62 @@ def config_summary(cfg: SchoolConfig, assumptions: list[str]) -> str:
     return "\n".join(lines)
 
 
+STATE_TTL = timedelta(hours=48)
+
+# Анкета подключения: короткие вопросы с пояснением и быстрыми ответами кнопками.
+QUESTIONS: list[dict[str, Any]] = [
+    {
+        "key": "name",
+        "title": "Название школы",
+        "text": "Как называется школа и чему вы учите? Одной-двумя фразами.\n\n"
+                "Например: «Школа «Код с нуля» — программирование для взрослых новичков».",
+        "buttons": [],
+    },
+    {
+        "key": "courses",
+        "title": "Курсы и цены",
+        "text": "Какие у вас курсы? Для каждого: название, из скольких модулей или месяцев состоит, сколько "
+                "уроков, цена и можно ли платить по частям. Если есть страница с программой — добавьте ссылку.\n\n"
+                "Например: «Python с нуля — 4 модуля по месяцу, 28 уроков, 19 600 ₽, можно по модулям. "
+                "Git за выходные — 5 уроков, 1 990 ₽, только целиком».",
+        "buttons": [],
+    },
+    {
+        "key": "refund",
+        "title": "Возврат",
+        "text": "Какие условия возврата? Можно своими словами или выбрать стандартные.",
+        "buttons": [("Стандартные: 14 дней полностью, потом за неначатые модули",
+                     "полный возврат в течение 14 дней после оплаты, позже — только за модули, которые ещё не начались")],
+    },
+    {
+        "key": "curator",
+        "title": "Куратор",
+        "text": "Кому агент будет передавать сложные вопросы и жалобы? Напишите имя и контакт: Telegram "
+                "@username или телефон. Это можете быть вы.",
+        "buttons": [("Это я", "@me")],
+    },
+    {
+        "key": "tax",
+        "title": "Налоги для чеков",
+        "text": "Какая у школы система налогообложения? Она нужна для чеков 54-ФЗ. Если не уверены — "
+                "уточните у бухгалтера, потом можно поменять через /edit.",
+        "buttons": [("УСН «доходы»", "УСН «доходы», без НДС"),
+                    ("УСН «доходы − расходы»", "УСН «доходы минус расходы», без НДС"),
+                    ("Патент", "патент, без НДС"),
+                    ("ОСН", "общая система налогообложения, НДС 22%")],
+    },
+]
+
+
+@dataclass
+class Prompt:
+    """Что показать владельцу: текст, кнопки (подпись, callback_data) и нужен ли разбор каталога."""
+
+    text: str
+    buttons: list[list[tuple[str, str]]] = field(default_factory=list)
+    build: bool = False
+
+
 class Onboarding:
     def __init__(self, store: Store, desk: PaymentDesk, tokens: TokenBox, llm: AsyncOpenAI, model: str) -> None:
         self.store = store
@@ -143,65 +201,173 @@ class Onboarding:
         self.llm = llm
         self.model = model
 
-    # --- состояние ----------------------------------------------------------
+    # --- состояние: хранится 48 часов, чтобы можно было вернуться ----------
 
     def state(self, tg_id: int) -> dict[str, Any] | None:
         raw = self.store.get_setting(f"onboard:{tg_id}")
-        return json.loads(raw) if raw else None
+        if not raw:
+            return None
+        state = json.loads(raw)
+        updated = parse(state.get("updated_at"))
+        if updated and self.store.now() - updated > STATE_TTL:
+            self._save(tg_id, None)
+            return None
+        return state
 
     def _save(self, tg_id: int, state: dict[str, Any] | None) -> None:
         if state is None:
             self.store.set_setting(f"onboard:{tg_id}", "")
-        else:
-            self.store.set_setting(f"onboard:{tg_id}", json.dumps(state, ensure_ascii=False))
-
-    def start(self, tg_id: int) -> str:
-        self._save(tg_id, {"step": "catalog"})
-        return (
-            "Подключим вашу школу за пару минут. Сначала соберём каталог — это можно попробовать без "
-            "всяких ключей. В конце понадобится MCP-токен магазина ЮKassa: тестовый (на хакатоне его выдаёт "
-            "@yookassa_hack_dev_bot) или настоящий — без него агент не сможет принимать оплату.\n\n"
-            "Шаг 1 из 3. Опишите школу своими словами или вставьте текст с сайта: название, курсы, из чего "
-            "состоят, цены, можно ли платить по модулям, условия возврата, кто куратор, система "
-            "налогообложения.\n\nОтменить: /cancel"
-        )
+            return
+        state["updated_at"] = iso(self.store.now())
+        self.store.set_setting(f"onboard:{tg_id}", json.dumps(state, ensure_ascii=False))
 
     def cancel(self, tg_id: int) -> None:
         self._save(tg_id, None)
 
-    # --- шаги ---------------------------------------------------------------
+    def unfinished(self, tg_id: int) -> str | None:
+        """Описание незаконченного подключения для кнопки «Продолжить»."""
+        state = self.state(tg_id)
+        if not state or state.get("mode") == "edit":
+            return None
+        step = state.get("step", "")
+        if step.startswith("q"):
+            return f"вопрос {int(step[1:]) + 1} из {len(QUESTIONS)}"
+        return {"confirm": "проверка каталога", "token": "ввод MCP-токена"}.get(step)
 
-    async def accept_description(self, tg_id: int, text: str) -> tuple[str, bool]:
-        """Шаг 1–2: описание или исправления. Возвращает (сообщение, нужны ли кнопки подтверждения)."""
+    # --- анкета -------------------------------------------------------------
+
+    def start(self, tg_id: int) -> Prompt:
+        self._save(tg_id, {"step": "q0", "answers": {}})
+        intro = (
+            f"Подключим вашу школу: {len(QUESTIONS)} коротких вопросов, потом я соберу каталог, вы проверите, "
+            "и в конце понадобится MCP-токен магазина ЮKassa — тестовый (на хакатоне его выдаёт "
+            "@yookassa_hack_dev_bot) или настоящий. Попробовать можно без токена.\n"
+            "Ответы сохраняются на 48 часов — можно прерваться и вернуться. Отменить: /cancel\n\n"
+        )
+        prompt = self.question(0)
+        prompt.text = intro + prompt.text
+        return prompt
+
+    def resume(self, tg_id: int) -> Prompt | None:
+        state = self.state(tg_id)
+        if not state:
+            return None
+        step = state.get("step", "")
+        if step.startswith("q"):
+            return self.question(int(step[1:]))
+        if step == "confirm" and state.get("draft"):
+            cfg = SchoolConfig.model_validate(state["draft"])
+            return self.confirm_prompt(cfg, state.get("assumptions", []), state.get("mode") == "edit")
+        if step == "token":
+            return Prompt(self.token_text())
+        return None
+
+    @staticmethod
+    def question(index: int) -> Prompt:
+        q = QUESTIONS[index]
+        rows = [[(label, f"obq:{index}:{i}")] for i, (label, _) in enumerate(q["buttons"])]
+        if index > 0:
+            rows.append([("← Назад", f"obq:{index}:back")])
+        return Prompt(f"Вопрос {index + 1} из {len(QUESTIONS)}. {q['title']}\n\n{q['text']}", rows)
+
+    def answer(self, tg_id: int, text: str, owner_contact: str = "") -> Prompt | None:
+        """Ответ на текущий вопрос анкеты (текстом или кнопкой). None — анкета сейчас не на вопросе."""
+        state = self.state(tg_id)
+        if not state or not str(state.get("step", "")).startswith("q"):
+            return None
+        index = int(state["step"][1:])
+        if text == "@back":
+            state["step"] = f"q{max(0, index - 1)}"
+            self._save(tg_id, state)
+            return self.question(max(0, index - 1))
+        if text == "@me":
+            text = f"владелец школы, {owner_contact}" if owner_contact else "владелец школы"
+        text = text.strip()
+        if not text:
+            return self.question(index)
+        state.setdefault("answers", {})[QUESTIONS[index]["key"]] = text[:3000]
+        if index + 1 < len(QUESTIONS):
+            state["step"] = f"q{index + 1}"
+            self._save(tg_id, state)
+            return self.question(index + 1)
+        state["step"] = "building"
+        self._save(tg_id, state)
+        return Prompt("⏳ Собираю каталог из ваших ответов…", build=True)
+
+    def button_value(self, index: int, choice: str) -> str:
+        if choice == "back":
+            return "@back"
+        return QUESTIONS[index]["buttons"][int(choice)][1]
+
+    async def build_draft(self, tg_id: int) -> Prompt:
+        """Все ответы собраны: сильная модель строит каталог, код проверяет схемой."""
         state = self.state(tg_id) or {}
-        previous = state.get("draft")
-        cfg, assumptions, error = await self._parse(text, previous)
+        answers = state.get("answers", {})
+        text = "\n".join(f"{q['title']}: {answers.get(q['key'], '—')}" for q in QUESTIONS)
+        cfg, assumptions, error = await self._parse(text, None)
         if cfg is None:
-            return f"Не получилось собрать каталог: {error}\nОпишите курсы и цены чуть подробнее.", False
+            state["step"] = "q1"
+            self._save(tg_id, state)
+            prompt = self.question(1)
+            prompt.text = f"Не получилось собрать каталог: {error}\nОпишите курсы чуть подробнее.\n\n" + prompt.text
+            return prompt
         state.update({"step": "confirm", "draft": json.loads(cfg.model_dump_json()), "assumptions": assumptions})
         self._save(tg_id, state)
-        return (
-            "Шаг 2 из 3. Проверьте, как я понял:\n\n" + config_summary(cfg, assumptions) +
-            "\n\nЕсли что-то не так — просто напишите, что исправить."
-        ), True
+        return self.confirm_prompt(cfg, assumptions, edit=False)
 
-    def approve_draft(self, tg_id: int) -> str | None:
-        """Каталог подтверждён — просим токен."""
-        state = self.state(tg_id)
-        if not state or state.get("step") != "confirm":
-            return None
-        state["step"] = "token"
+    @staticmethod
+    def confirm_prompt(cfg: SchoolConfig, assumptions: list[str], edit: bool) -> Prompt:
+        head = "Проверьте изменения:" if edit else "Проверьте, как я понял:"
+        ok = "✅ Сохранить" if edit else "✅ Всё верно — дальше"
+        return Prompt(
+            f"{head}\n\n{config_summary(cfg, assumptions)}\n\nЕсли что-то не так — просто напишите, что исправить.",
+            [[(ok, "ob:ok")], [("✖️ Отмена", "ob:cancel")]],
+        )
+
+    async def accept_correction(self, tg_id: int, text: str) -> Prompt:
+        """Исправления текстом к собранному каталогу (и при подключении, и при /edit)."""
+        state = self.state(tg_id) or {}
+        cfg, assumptions, error = await self._parse(text, state.get("draft"))
+        if cfg is None:
+            return Prompt(f"Не получилось применить изменения: {error}\nСформулируйте, пожалуйста, иначе.")
+        state.update({"step": "confirm", "draft": json.loads(cfg.model_dump_json()), "assumptions": assumptions})
         self._save(tg_id, state)
+        return self.confirm_prompt(cfg, assumptions, edit=state.get("mode") == "edit")
+
+    # --- токен и создание школы ---------------------------------------------
+
+    @staticmethod
+    def token_text() -> str:
         return (
             "Каталог готов ✅\n\n"
-            "Шаг 3 из 3. Пришлите MCP-токен магазина ЮKassa — тестовый или настоящий.\n"
+            "Последний шаг. Пришлите MCP-токен магазина ЮKassa — тестовый или настоящий.\n"
             "• Хакатон: токен выдаёт @yookassa_hack_dev_bot.\n"
             "• Свой магазин: личный кабинет → Интеграция → Доступы к магазину → Токены для MCP-сервера.\n"
             "Сообщение с токеном я сразу удалю из чата, токен хранится зашифрованным."
         )
 
+    def approve_draft(self, tg_id: int) -> str | None:
+        """Каталог подтверждён. При подключении — просим токен; при /edit — сохраняем."""
+        state = self.state(tg_id)
+        if not state or state.get("step") != "confirm":
+            return None
+        if state.get("mode") == "edit":
+            cfg = SchoolConfig.model_validate(state["draft"])
+            school = self.store.school(state["school_id"])
+            if school is None or school["owner_tg_id"] != tg_id:
+                self._save(tg_id, None)
+                return "Школа не найдена."
+            self.store.update_school_config(school["id"], cfg.name, cfg.model_dump_json())
+            self.store.log("owner", "school_edited", "Владелец изменил каталог и правила", school["id"])
+            self._save(tg_id, None)
+            return ("✅ Изменения сохранены. Новые цены и правила действуют для новых записей; у уже "
+                    "оформленных студентов график и суммы не меняются.")
+        state["step"] = "token"
+        self._save(tg_id, state)
+        return self.token_text()
+
     async def accept_token(self, tg_id: int, token: str, owner_name: str | None) -> tuple[str, int | None]:
-        """Шаг 3: проверяет токен в ЮKassa и создаёт школу. Возвращает (сообщение, id школы)."""
+        """Проверяет токен в ЮKassa и создаёт школу. Возвращает (сообщение, id школы)."""
         state = self.state(tg_id)
         if not state or state.get("step") != "token" or "draft" not in state:
             return "Сначала соберём каталог: /new", None
@@ -222,6 +388,21 @@ class Onboarding:
         self.store.set_user(tg_id, owner_name, "owner", school_id)
         self._save(tg_id, None)
         return f"✅ Токен работает: ЮKassa открыла агенту {len(tools)} инструментов.", school_id
+
+    # --- редактирование после запуска ---------------------------------------
+
+    def start_edit(self, tg_id: int, school_id: int) -> Prompt:
+        school = self.store.school(school_id)
+        assert school is not None
+        cfg = SchoolConfig.model_validate_json(school["config_json"])
+        self._save(tg_id, {"mode": "edit", "school_id": school_id, "step": "confirm",
+                           "draft": json.loads(cfg.model_dump_json()), "assumptions": []})
+        return Prompt(
+            "Сейчас в школе так:\n\n" + config_summary(cfg, []) +
+            "\n\nЧто изменить? Напишите своими словами, например: «Python подорожал до 5 500 ₽ за модуль», "
+            "«добавь курс SQL за 9 900 ₽, 2 модуля», «возврат 30 дней», «куратор — Анна, @anna».\n"
+            "Отменить: /cancel"
+        )
 
     # --- разбор описания сильной моделью ----------------------------------
 
