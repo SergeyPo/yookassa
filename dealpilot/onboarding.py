@@ -90,7 +90,7 @@ CONFIG_TOOL = {
 }
 
 PARSE_SYSTEM = """Ты помогаешь владельцу онлайн-школы подключить ИИ-агента, который продаёт курсы и принимает оплату через ЮKassa.
-Из описания владельца составь каталог и правила и вызови save_school_config.
+Из описания владельца составь каталог и правила и обязательно вызови инструмент save_school_config — без текстового ответа.
 
 Правила:
 - Курс состоит из модулей; модуль — блок из нескольких уроков, оплачивается перед началом. Если модули не названы, назови их по смыслу («Модуль 1» и т. п.).
@@ -222,7 +222,6 @@ class Onboarding:
             try:
                 resp = await self.llm.chat.completions.create(
                     model=self.model, messages=messages, tools=[CONFIG_TOOL], max_tokens=4000,
-                    tool_choice={"type": "function", "function": {"name": "save_school_config"}},
                 )
             except APIError as exc:
                 log.warning("Разбор прайса: %s", exc)
