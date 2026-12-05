@@ -9,10 +9,26 @@
       "title": "Python с нуля",
       "summary": "Основы языка, работа с файлами и API, итоговый проект — Telegram-бот. Для тех, кто никогда не программировал.",
       "modules": [
-        {"title": "Основы Python", "access_url": "https://example.com/python/1"},
-        {"title": "Функции и коллекции", "access_url": "https://example.com/python/2"},
-        {"title": "Файлы, API и библиотеки", "access_url": "https://example.com/python/3"},
-        {"title": "Итоговый проект: Telegram-бот", "access_url": "https://example.com/python/4"}
+        {
+          "title": "Основы Python",
+          "access_url": "https://example.com/python/1",
+          "lessons": 8
+        },
+        {
+          "title": "Функции и коллекции",
+          "access_url": "https://example.com/python/2",
+          "lessons": 8
+        },
+        {
+          "title": "Файлы, API и библиотеки",
+          "access_url": "https://example.com/python/3",
+          "lessons": 6
+        },
+        {
+          "title": "Итоговый проект: Telegram-бот",
+          "access_url": "https://example.com/python/4",
+          "lessons": 6
+        }
       ],
       "module_price": 4900,
       "interval_days": 30
@@ -22,9 +38,21 @@
       "title": "Анализ данных на Python",
       "summary": "pandas, визуализация, SQL и разбор реальных датасетов. Нужны базовые знания Python.",
       "modules": [
-        {"title": "pandas и подготовка данных", "access_url": "https://example.com/data/1"},
-        {"title": "Визуализация и отчёты", "access_url": "https://example.com/data/2"},
-        {"title": "SQL и итоговый кейс", "access_url": "https://example.com/data/3"}
+        {
+          "title": "pandas и подготовка данных",
+          "access_url": "https://example.com/data/1",
+          "lessons": 7
+        },
+        {
+          "title": "Визуализация и отчёты",
+          "access_url": "https://example.com/data/2",
+          "lessons": 6
+        },
+        {
+          "title": "SQL и итоговый кейс",
+          "access_url": "https://example.com/data/3",
+          "lessons": 6
+        }
       ],
       "module_price": 7900,
       "interval_days": 30
@@ -34,7 +62,11 @@
       "title": "Git за выходные",
       "summary": "Короткий практикум: коммиты, ветки, GitHub, совместная работа.",
       "modules": [
-        {"title": "Практикум Git", "access_url": "https://example.com/git/1"}
+        {
+          "title": "Практикум Git",
+          "access_url": "https://example.com/git/1",
+          "lessons": 5
+        }
       ],
       "module_price": 1990,
       "interval_days": 30,

@@ -18,13 +18,22 @@ log = logging.getLogger("dealpilot")
 
 
 def seed_demo_school(settings: Settings, store: Store, tokens: TokenBox) -> None:
-    """Если школ ещё нет — создаёт демо-школу из schools/demo.json с токеном из .env."""
+    """Демо-школа из schools/demo.json с токеном из .env.
+
+    Если её ещё нет — создаёт. Если есть — обновляет каталог и правила из файла,
+    чтобы правки demo.json применялись перезапуском.
+    """
+    cfg = SchoolConfig.model_validate_json(settings.demo_school_file.read_text(encoding="utf-8"))
+    demo_id = store.get_setting("demo_school_id")
+    if demo_id and store.school(int(demo_id)):
+        store.update_school_config(int(demo_id), cfg.name, cfg.model_dump_json())
+        return
     if store.schools() or not settings.bootstrap_mcp_token:
         return
-    cfg = SchoolConfig.model_validate_json(settings.demo_school_file.read_text(encoding="utf-8"))
     school_id = store.create_school(
         cfg.name, settings.owner_tg_id or 0, tokens.seal(settings.bootstrap_mcp_token), cfg.model_dump_json()
     )
+    store.set_setting("demo_school_id", str(school_id))
     store.log("system", "school_created", f"Создана демо-школа «{cfg.name}»", school_id)
     log.info("Создана демо-школа %s (id=%s)%s", cfg.name, school_id,
              "" if settings.owner_tg_id else " — владельца назначьте командой /claim")

@@ -15,7 +15,10 @@ from .money import to_kopecks
 
 
 class Module(BaseModel):
+    """Модуль — блок курса из нескольких уроков. Оплачивается целиком перед началом."""
+
     title: str = Field(min_length=1, max_length=100)
+    lessons: int | None = Field(default=None, ge=1, le=100, description="Сколько уроков в модуле")
     access_url: str | None = None
 
 
