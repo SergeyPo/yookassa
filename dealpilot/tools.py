@@ -195,7 +195,11 @@ class ToolBox:
                 "согласие получено: карта сохранится при первой оплате, следующие модули спишем после "
                 "предупреждения" if consent else "без автосписаний: перед каждым модулем пришлём ссылку"
             ),
-            "next_step": "Вызови create_payment с amount = to_pay_now",
+            "next_step": (
+                "Не вызывай create_payment: система сама покажет студенту карточку заказа с кнопкой "
+                "«Подтвердить и оплатить». Коротко попроси проверить данные и нажать кнопку. Если студент "
+                "подтвердит текстом — тогда вызови create_payment с amount = to_pay_now."
+            ),
         }
 
     async def _student_defer_payment(self, ctx: Ctx, days: int, reason: str = "") -> dict[str, Any]:

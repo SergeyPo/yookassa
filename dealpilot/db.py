@@ -124,6 +124,15 @@ CREATE TABLE IF NOT EXISTS messages (
     content TEXT NOT NULL,
     ts TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS choices (
+    id INTEGER PRIMARY KEY,
+    tg_id INTEGER NOT NULL,
+    school_id INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    action TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS ix_payments_status ON payments (status);
 CREATE INDEX IF NOT EXISTS ix_installments_status ON installments (status);
 CREATE INDEX IF NOT EXISTS ix_journal_school ON journal (school_id, id);
@@ -525,6 +534,23 @@ class Store:
 
     def clear_messages(self, school_id: int, tg_id: int) -> None:
         self._exec("DELETE FROM messages WHERE school_id = ? AND tg_id = ?", (school_id, tg_id))
+
+    # --- варианты для кнопок -------------------------------------------
+    # В callback_data кнопки Telegram помещается только 64 байта, поэтому сами
+    # варианты лежат здесь, а в кнопке — номер записи.
+
+    def add_choice(self, tg_id: int, school_id: int, label: str, action: str, payload: dict[str, Any]) -> int:
+        cur = self._exec(
+            "INSERT INTO choices (tg_id, school_id, label, action, payload, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (tg_id, school_id, label, action, json.dumps(payload, ensure_ascii=False), iso(self.now())),
+        )
+        return int(cur.lastrowid)
+
+    def choice(self, choice_id: int) -> Row | None:
+        row = self._one("SELECT * FROM choices WHERE id = ?", (choice_id,))
+        if row:
+            row["payload"] = json.loads(row["payload"])
+        return row
 
     # --- общее обновление -----------------------------------------------
 

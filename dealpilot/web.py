@@ -23,6 +23,7 @@ ACTORS = {
     "mcp": ("ЮKassa MCP", "#185FA5", "#E6F1FB"),
     "system": ("система", "#5F5E5A", "#F1EFE8"),
     "owner": ("владелец", "#854F0B", "#FAEEDA"),
+    "student": ("студент", "#993556", "#FBEAF0"),
 }
 
 PAGE = """<!doctype html>

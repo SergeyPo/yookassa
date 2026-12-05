@@ -26,6 +26,7 @@ class Course(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{1,40}$")
     title: str = Field(min_length=1, max_length=80)
     summary: str = ""
+    program_url: str | None = Field(default=None, description="Страница с программой курса, если есть")
     modules: list[Module] = Field(min_length=1, max_length=24)
     module_price: Decimal = Field(gt=0, description="Цена одного модуля в рублях")
     interval_days: int = Field(default=30, ge=1, le=120, description="Дней между модулями")

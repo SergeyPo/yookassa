@@ -47,6 +47,8 @@ Progress = Callable[[str], Awaitable[None]]
 class Reply:
     text: str
     urls: list[str] = field(default_factory=list)
+    # Запись, оформленная в этом ответе и ещё не выставленная к оплате: бот покажет карточку заказа.
+    enrollment_id: int | None = None
 
 
 class Agent:
@@ -167,6 +169,7 @@ class Agent:
         student_id = ctx.student["id"] if ctx.student else None
         model = self._model_for(ctx)
         urls: list[str] = []
+        order: int | None = None
         empty_retry = False
         for step in range(MAX_STEPS):
             try:
@@ -183,7 +186,7 @@ class Agent:
                         empty_retry = True
                         messages.append({"role": "user", "content": "Ответь пользователю по существу, коротко."})
                         continue
-                return Reply(text or FALLBACK, urls)
+                return Reply(text or FALLBACK, urls, None if urls else order)
             if text:
                 self.store.log("agent", "thought", text[:500], ctx.school_id, student_id)
             messages.append({
@@ -208,6 +211,8 @@ class Agent:
                 else:
                     self.store.log("agent", "tool_call", f"Агент вызывает {name}", ctx.school_id, student_id, args)
                     result = await self.toolbox.call(ctx, name, args)
+                if name == "start_enrollment" and isinstance(result.get("enrollment_id"), int):
+                    order = result["enrollment_id"]
                 for key in ("confirmation_url", "url"):
                     if isinstance(result.get(key), str) and result[key] not in urls:
                         urls.append(result[key])

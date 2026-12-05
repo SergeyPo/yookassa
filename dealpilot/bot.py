@@ -16,22 +16,30 @@ from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardMarkup,
+)
 from aiogram.utils.chat_action import ChatActionSender
 
 from . import billing
-from .agent import Agent
+from .agent import Agent, Reply
 from .config import Settings
 from .db import Row, Store
 from .desk import PaymentDesk
 from .guard import Ctx
+from .money import fmt, from_amount
 from .onboarding import Onboarding
-from .money import fmt
 from .scheduler import Scheduler
+from .widgets import Widgets, extract, program_text
 
 log = logging.getLogger(__name__)
 
 TG_LIMIT = 4000
+PARTIAL_WIDGET_RE = re.compile(r"(?:⟦|\[\[)[^⟧\]]*$")
 
 
 def pay_keyboard(urls: list[str], label: str = "Оплатить") -> InlineKeyboardMarkup | None:
@@ -61,7 +69,7 @@ class LiveMessage:
         self.last = 0.0
 
     async def update(self, text: str) -> None:
-        text = text.strip()[:TG_LIMIT]
+        text = PARTIAL_WIDGET_RE.sub("", extract(text)[0]).strip()[:TG_LIMIT]
         if not text or text == self.shown:
             return
         if self.message is not None and time.monotonic() - self.last < self.MIN_INTERVAL:
@@ -122,6 +130,7 @@ class App:
         self.agent = agent
         self.bot = bot
         self.onboarding = onboarding
+        self.widgets = Widgets(store, desk)
         self.web = None  # JournalWeb, если задан PUBLIC_HOST
         self.scheduler: Scheduler | None = None
         self.bot_username = ""
@@ -139,17 +148,44 @@ class App:
 
     # --- события от кассы и планировщика ----------------------------------
 
+    async def deliver(self, ctx: Ctx, live: LiveMessage, reply: Reply, pay_label: str = "Оплатить") -> None:
+        """Финальный ответ: текст без меток + кнопки оплаты или виджет + карточка заказа."""
+        text, widget = extract(reply.text)
+        markup = pay_keyboard(reply.urls, pay_label)
+        if markup is None and widget and ctx.role == "student":
+            markup = self.widgets.build(ctx, widget)
+        if isinstance(markup, ReplyKeyboardMarkup):
+            await live.finish(text, None)
+            await self._send(ctx.tg_id, "Нажмите кнопку ниже или напишите email.", markup)
+        else:
+            await live.finish(text, markup)
+        if reply.enrollment_id and ctx.role == "student":
+            card = self.widgets.order_card(ctx, reply.enrollment_id)
+            if card:
+                await self._send(ctx.tg_id, card[0], card[1])
+
+    async def _send(self, chat_id: int, text: str, markup=None) -> None:
+        try:
+            await self.bot.send_message(chat_id, text[:TG_LIMIT], reply_markup=markup)
+        except TelegramAPIError as exc:
+            log.warning("Не удалось отправить сообщение: %s", exc)
+
+    async def run_agent(self, ctx: Ctx, chat_id: int, text: str) -> None:
+        live = LiveMessage(self.bot, chat_id)
+        async with ChatActionSender.typing(bot=self.bot, chat_id=chat_id):
+            reply = await self.agent.reply(ctx, text, live.update)
+        await self.deliver(ctx, live, reply)
+
     async def student_event(self, school_id: int, student_id: int, event: str, url: str | None) -> None:
         student = self.store.student(student_id)
         if student is None:
             return
-        reply = await self.agent.handle_event(self.student_ctx(school_id, student), event)
-        urls = ([url] if url else []) + [u for u in reply.urls if u != url]
-        label = "Подтвердить оплату" if url else "Оплатить"
-        try:
-            await self.bot.send_message(student["tg_id"], reply.text[:TG_LIMIT], reply_markup=pay_keyboard(urls, label))
-        except TelegramAPIError as exc:
-            log.warning("Не удалось отправить событие студенту: %s", exc)
+        ctx = self.student_ctx(school_id, student)
+        reply = await self.agent.handle_event(ctx, event)
+        if url:
+            reply.urls = [url] + [u for u in reply.urls if u != url]
+        await self.deliver(ctx, LiveMessage(self.bot, student["tg_id"]), reply,
+                           "Подтвердить оплату" if url else "Оплатить")
 
     async def summarize(self, school_id: int, student_id: int) -> str:
         student = self.store.student(student_id)
@@ -191,10 +227,11 @@ class App:
             self.store.ensure_student(school["id"], tg.id, tg.full_name)
             self.store.set_user(tg.id, tg.full_name, "student", school["id"])
             cfg = self.desk.config(school["id"])
-            courses = "\n".join(f"• {c.title} — {fmt(c.total_kopecks)}" for c in cfg.courses)
             await message.answer(
                 f"Здравствуйте! Я ИИ-менеджер школы «{cfg.name}». Расскажу о курсах, помогу выбрать, "
-                f"оформить и оплатить — целиком или по модулям.\n\n{courses}\n\nЧто вас интересует?"
+                "оформить и оплатить — целиком или по модулям.\n\nВыберите курс или просто напишите, "
+                "чему хотите научиться.",
+                reply_markup=self.widgets.courses(cfg, tg.id, school["id"]),
             )
 
         @r.message(Command("claim"))
@@ -338,6 +375,61 @@ class App:
                 tg.id, "🎉 Школа подключена. Агент уже принимает студентов.\n\n" + self.owner_help(self.store.school(school_id))
             )
 
+        @r.callback_query(F.data.startswith("c:"))
+        async def choice_button(callback: CallbackQuery) -> None:
+            tg = callback.from_user
+            data = (callback.data or "c:0")[2:]
+            choice = self.store.choice(int(data)) if data.isdigit() else None
+            if choice is None or choice["tg_id"] != tg.id:
+                await callback.answer("Кнопка устарела")
+                return
+            school_id = choice["school_id"]
+            if choice["action"] == "program":
+                await callback.answer()
+                course = self.desk.config(school_id).course(choice["payload"].get("course_id", ""))
+                if course:
+                    await self._send(tg.id, program_text(course))
+                return
+            await callback.answer()
+            if isinstance(callback.message, Message):
+                try:
+                    await callback.message.edit_text(
+                        f"{callback.message.text}\n\n✓ {choice['label']}"[:TG_LIMIT], reply_markup=None
+                    )
+                except TelegramAPIError:
+                    pass
+            student = self.store.ensure_student(school_id, tg.id, tg.full_name)
+            self.store.set_user(tg.id, tg.full_name, "student", school_id)
+            ctx = self.student_ctx(school_id, student)
+            if choice["action"] == "confirm":
+                live = LiveMessage(self.bot, tg.id)
+                await live.update("⏳ Создаю платёж в ЮKassa…")
+                result = await self.widgets.confirm(ctx, int(choice["payload"]["enrollment_id"]))
+                url = result.get("confirmation_url")
+                if url:
+                    try:
+                        sum_text = " " + fmt(from_amount(result["amount"]))
+                    except (KeyError, ValueError):
+                        sum_text = ""
+                    await live.finish(f"Ссылка на оплату{sum_text} готова. Доступ откроется сразу после оплаты.",
+                                      pay_keyboard([url]))
+                else:
+                    await live.finish(result.get("error") or "Не получилось создать платёж, попробуйте ещё раз.", None)
+                return
+            await self.run_agent(ctx, tg.id, choice["payload"].get("say") or choice["label"])
+
+        @r.message(F.contact)
+        async def contact(message: Message) -> None:
+            tg = message.from_user
+            assert tg is not None and message.contact is not None
+            user = self.store.user(tg.id)
+            if not (user and user["school_id"]) or message.contact.user_id != tg.id:
+                await message.answer("Пришлите, пожалуйста, свой номер — кнопкой ниже или текстом.")
+                return
+            student = self.store.ensure_student(user["school_id"], tg.id, tg.full_name)
+            await self.run_agent(self.student_ctx(user["school_id"], student), message.chat.id,
+                                 f"Мой телефон для чека: {message.contact.phone_number}")
+
         @r.callback_query(F.data.startswith("ap:"))
         async def approval(callback: CallbackQuery) -> None:
             _, approval_id, choice = (callback.data or "ap:0:n").split(":")
@@ -376,10 +468,7 @@ class App:
             else:
                 student = self.store.ensure_student(user["school_id"], tg.id, tg.full_name)
                 ctx = self.student_ctx(user["school_id"], student)
-            live = LiveMessage(self.bot, message.chat.id)
-            async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
-                reply = await self.agent.reply(ctx, message.text, live.update)
-            await live.finish(reply.text, pay_keyboard(reply.urls))
+            await self.run_agent(ctx, message.chat.id, message.text)
 
         return r
 
