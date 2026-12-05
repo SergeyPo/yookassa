@@ -67,7 +67,6 @@ class Agent:
                     {"role": "system", "content": prompts.curator_summary_system()},
                     {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
                 ],
-                temperature=0.2,
                 max_tokens=400,
             )
             return (resp.choices[0].message.content or "").strip() or "Сводка недоступна"
@@ -101,7 +100,7 @@ class Agent:
         for _ in range(MAX_STEPS):
             try:
                 resp = await self.llm.chat.completions.create(
-                    model=self.model, messages=messages, tools=tools, temperature=0.2, max_tokens=900
+                    model=self.model, messages=messages, tools=tools, max_tokens=900
                 )
             except APIError as exc:
                 log.warning("LLM error: %s", exc)
