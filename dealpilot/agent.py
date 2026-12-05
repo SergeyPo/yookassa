@@ -97,10 +97,11 @@ class Agent:
             return Reply(FALLBACK)
         student_id = ctx.student["id"] if ctx.student else None
         urls: list[str] = []
+        empty_retry = False
         for _ in range(MAX_STEPS):
             try:
                 resp = await self.llm.chat.completions.create(
-                    model=self.model, messages=messages, tools=tools, max_tokens=900
+                    model=self.model, messages=messages, tools=tools, max_tokens=1500
                 )
             except APIError as exc:
                 log.warning("LLM error: %s", exc)
@@ -109,7 +110,16 @@ class Agent:
             msg = resp.choices[0].message
             calls = msg.tool_calls or []
             if not calls:
-                return Reply((msg.content or "").strip() or FALLBACK, urls)
+                text = (msg.content or "").strip()
+                if not text:
+                    reason = resp.choices[0].finish_reason
+                    self.store.log("agent", "llm_empty", f"Пустой ответ модели (finish_reason={reason})",
+                                   ctx.school_id, student_id)
+                    if reason == "length" or (_ < MAX_STEPS - 1 and not empty_retry):
+                        empty_retry = True
+                        messages.append({"role": "user", "content": "Ответь пользователю по существу, коротко."})
+                        continue
+                return Reply(text or FALLBACK, urls)
             if msg.content:
                 self.store.log("agent", "thought", msg.content.strip()[:500], ctx.school_id, student_id)
             messages.append({

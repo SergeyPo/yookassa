@@ -77,7 +77,7 @@ class Scheduler:
                 if notifier:
                     await notifier.to_student(
                         inst["student_id"],
-                        f"Напоминаю: {billing.local(due)} — платёж {fmt(inst['amount'])} за «{title}», {how}",
+                        f"Напоминаю: {billing.local(due)} — платёж {fmt(inst['amount'])} за {billing.lc(title)}, {how}",
                     )
             if now >= due:
                 if card:
@@ -85,7 +85,7 @@ class Scheduler:
                 elif self.store.transition_installment(inst["id"], ["planned"], "due"):
                     await self.desk._emit(  # noqa: SLF001 — событие для агента студента
                         school["id"], inst["student_id"],
-                        f"Наступил срок платежа {fmt(inst['amount'])} за «{title}». Карта для автосписаний не "
+                        f"Наступил срок платежа {fmt(inst['amount'])} за {billing.lc(title)}. Карта для автосписаний не "
                         "сохранена. Отправь студенту ссылку на оплату (create_payment) и коротко напомни, что "
                         "откроет оплата.",
                         None,

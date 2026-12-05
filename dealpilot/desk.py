@@ -251,7 +251,7 @@ class PaymentDesk:
             self.store.update_installment(installment_id, status="failed")
             self.store.log("mcp", "mcp_error", f"Автосписание не создано: {exc}", school_id, student["id"])
             await self._emit(school_id, student["id"],
-                             f"Автосписание {fmt(inst['amount'])} за «{title}» не удалось провести из-за сбоя "
+                             f"Автосписание {fmt(inst['amount'])} за {billing.lc(title)} не удалось провести из-за сбоя "
                              "связи с ЮKassa. Предложи студенту оплатить по ссылке.", None)
             return {"installment_id": installment_id, "error": str(exc)}
         status = result.get("status", "")
@@ -271,7 +271,7 @@ class PaymentDesk:
             self.store.update_installment(installment_id, status="needs_action", action_url=result["confirmation_url"])
             await self._emit(
                 school_id, student["id"],
-                f"Автосписание {fmt(inst['amount'])} за «{title}» создано, но банк студента просит подтвердить "
+                f"Автосписание {fmt(inst['amount'])} за {billing.lc(title)} создано, но банк студента просит подтвердить "
                 "операцию (3-D Secure). Объясни это студенту коротко и попроси подтвердить по кнопке. "
                 "Новый платёж создавать не нужно.",
                 result["confirmation_url"],
@@ -296,7 +296,7 @@ class PaymentDesk:
         )
         await self._emit(
             pay["school_id"], enrollment["student_id"],
-            f"Автосписание {fmt(pay['amount'])} за «{title}» не прошло: банк отклонил операцию, причину "
+            f"Автосписание {fmt(pay['amount'])} за {billing.lc(title)} не прошло: банк отклонил операцию, причину "
             f"ЮKassa не сообщает. Льготный срок — до {grace_until}, потом доступ к следующему модулю "
             "приостанавливается. Реши, как помочь студенту: сообщи о неудаче без обвинений и предложи "
             "оплатить по ссылке (create_payment) или, если ему нужно время, перенести платёж (defer_payment).",
@@ -340,7 +340,7 @@ class PaymentDesk:
             school_id, "autopay_batch", {"installments": ids}, summary,
             timedelta(hours=cfg.rules.approval_ttl_hours),
         )
-        self.store.log("agent", "approval_requested", f"Заявка №{approval_id} на {len(ids)} автосписаний, {fmt(total)}",
+        self.store.log("agent", "approval_requested", f"Заявка №{approval_id}: автосписаний {len(ids)} на {fmt(total)}",
                        school_id)
         if self.notifier:
             await self.notifier.to_owner(school_id, summary, approval_id)

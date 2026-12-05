@@ -217,7 +217,7 @@ class ToolBox:
                 return {"ok": True, "new_date": billing.local(new_date), "amount": fmt(inst["amount"])}
         return {"error": "Нет платежа, который можно перенести"}
 
-    async def _student_refund_info(self, ctx: Ctx) -> dict[str, Any]:
+    async def _student_refund_info(self, ctx: Ctx, **_: Any) -> dict[str, Any]:
         assert ctx.student is not None
         options = []
         for e in self.store.enrollments_of_student(ctx.student["id"]):
@@ -243,7 +243,7 @@ class ToolBox:
 
     # --- инструменты владельца --------------------------------------------
 
-    async def _owner_school_overview(self, ctx: Ctx) -> dict[str, Any]:
+    async def _owner_school_overview(self, ctx: Ctx, **_: Any) -> dict[str, Any]:
         students = {s["id"]: s for s in self.store.students_of_school(ctx.school_id)}
         rows, paid_total, refunded_total = [], 0, 0
         for e in self.store.enrollments_of_school(ctx.school_id):
@@ -281,7 +281,7 @@ class ToolBox:
             "студенты": rows,
         }
 
-    async def _owner_recent_journal(self, ctx: Ctx, limit: int = 20) -> dict[str, Any]:
+    async def _owner_recent_journal(self, ctx: Ctx, limit: int = 20, **_: Any) -> dict[str, Any]:
         rows = self.store.journal(ctx.school_id, limit=max(1, min(limit, 50)))
         return {"journal": [
             {"время": billing.local(r["ts"]), "кто": r["actor"], "что": r["text"]} for r in reversed(rows)

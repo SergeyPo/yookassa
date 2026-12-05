@@ -65,6 +65,11 @@ def installment_title(course: Course, inst: Row) -> str:
     return f"Курс «{course.title}», модули {a}–{b}"
 
 
+def lc(text: str) -> str:
+    """Название с маленькой буквы — для середины предложения."""
+    return text[:1].lower() + text[1:]
+
+
 def payment_description(course: Course, inst: Row) -> str:
     """Описание платежа ≤ 128 символов — его видит плательщик."""
     return installment_title(course, inst)[:128]
