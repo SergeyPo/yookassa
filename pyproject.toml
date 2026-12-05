@@ -6,4 +6,20 @@ requires-python = ">=3.11"
 dependencies = [
     "mcp==2.3.0",
     "python-dotenv>=1.0",
+    "aiogram>=3.15,<4",
+    "openai>=1.60",
+    "pydantic>=2.7",
+    "cryptography>=43",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"

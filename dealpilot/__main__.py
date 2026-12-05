@@ -1,0 +1,52 @@
+"""Запуск: uv run python -m dealpilot"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from .agent import Agent
+from .bot import App, TelegramNotifier, build_bot, run_bot
+from .config import Settings, TokenBox, load_settings
+from .db import Store
+from .desk import PaymentDesk
+from .models import SchoolConfig
+from .scheduler import Scheduler
+from .tools import ToolBox
+
+log = logging.getLogger("dealpilot")
+
+
+def seed_demo_school(settings: Settings, store: Store, tokens: TokenBox) -> None:
+    """Если школ ещё нет — создаёт демо-школу из schools/demo.json с токеном из .env."""
+    if store.schools() or not settings.bootstrap_mcp_token:
+        return
+    cfg = SchoolConfig.model_validate_json(settings.demo_school_file.read_text(encoding="utf-8"))
+    school_id = store.create_school(
+        cfg.name, settings.owner_tg_id or 0, tokens.seal(settings.bootstrap_mcp_token), cfg.model_dump_json()
+    )
+    store.log("system", "school_created", f"Создана демо-школа «{cfg.name}»", school_id)
+    log.info("Создана демо-школа %s (id=%s)%s", cfg.name, school_id,
+             "" if settings.owner_tg_id else " — владельца назначьте командой /claim")
+
+
+async def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    settings = load_settings()
+    store = Store(settings.db_path)
+    tokens = TokenBox(settings.secret_key)
+    seed_demo_school(settings, store, tokens)
+
+    desk = PaymentDesk(store, settings.mcp_url, tokens)
+    agent = Agent(store, ToolBox(store, desk), settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+    bot = build_bot(settings.telegram_token)
+    desk.notifier = TelegramNotifier(bot, store)
+    app = App(settings, store, desk, agent, bot)
+    desk.on_student_event = app.student_event
+    scheduler = Scheduler(store, desk, settings.tick_seconds, app.summarize)
+    await run_bot(app, scheduler)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -1,0 +1,57 @@
+{
+  "name": "Школа «Код с нуля»",
+  "about": "Онлайн-школа программирования для взрослых новичков. Занятия в записи, домашние задания с проверкой наставником, чат группы.",
+  "curator": "Куратор Анна, @kod_s_nulya_support",
+  "faq": "Доступ к модулю открывается сразу после оплаты и остаётся навсегда. Цена курса одинакова при оплате целиком и по модулям. Банковской рассрочки и кредита нет: при оплате по модулям вы платите за каждый модуль перед его началом. Возврат: в течение 14 дней после оплаты платёж возвращается полностью, позже — только за модули, которые ещё не начались. Сертификат выдаётся после защиты итогового проекта.",
+  "courses": [
+    {
+      "id": "python-basic",
+      "title": "Python с нуля",
+      "summary": "Основы языка, работа с файлами и API, итоговый проект — Telegram-бот. Для тех, кто никогда не программировал.",
+      "modules": [
+        {"title": "Основы Python", "access_url": "https://example.com/python/1"},
+        {"title": "Функции и коллекции", "access_url": "https://example.com/python/2"},
+        {"title": "Файлы, API и библиотеки", "access_url": "https://example.com/python/3"},
+        {"title": "Итоговый проект: Telegram-бот", "access_url": "https://example.com/python/4"}
+      ],
+      "module_price": 4900,
+      "interval_days": 30
+    },
+    {
+      "id": "data-analysis",
+      "title": "Анализ данных на Python",
+      "summary": "pandas, визуализация, SQL и разбор реальных датасетов. Нужны базовые знания Python.",
+      "modules": [
+        {"title": "pandas и подготовка данных", "access_url": "https://example.com/data/1"},
+        {"title": "Визуализация и отчёты", "access_url": "https://example.com/data/2"},
+        {"title": "SQL и итоговый кейс", "access_url": "https://example.com/data/3"}
+      ],
+      "module_price": 7900,
+      "interval_days": 30
+    },
+    {
+      "id": "git-weekend",
+      "title": "Git за выходные",
+      "summary": "Короткий практикум: коммиты, ветки, GitHub, совместная работа.",
+      "modules": [
+        {"title": "Практикум Git", "access_url": "https://example.com/git/1"}
+      ],
+      "module_price": 1990,
+      "interval_days": 30,
+      "allow_modules_plan": false
+    }
+  ],
+  "rules": {
+    "remind_days_before": 1,
+    "grace_days": 3,
+    "max_deferral_days": 7,
+    "full_refund_days": 14,
+    "approval_ttl_hours": 24
+  },
+  "receipt": {
+    "vat_code": 1,
+    "tax_system_code": 2,
+    "payment_subject": "service",
+    "payment_mode": "full_payment"
+  }
+}

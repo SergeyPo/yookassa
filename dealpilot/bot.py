@@ -1,0 +1,308 @@
+"""Telegram-бот: один бот на все школы.
+
+Студент приходит по ссылке школы (t.me/<бот>?start=s<id>), владелец пишет
+боту напрямую. Карточки подтверждения приходят владельцу с кнопками.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from datetime import timedelta
+
+from aiogram import Bot, Dispatcher, F, Router
+from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.utils.chat_action import ChatActionSender
+
+from . import billing
+from .agent import Agent, Reply
+from .config import Settings
+from .db import Row, Store
+from .desk import PaymentDesk
+from .guard import Ctx
+from .money import fmt
+from .scheduler import Scheduler
+
+log = logging.getLogger(__name__)
+
+TG_LIMIT = 4000
+
+
+def pay_keyboard(urls: list[str], label: str = "Оплатить") -> InlineKeyboardMarkup | None:
+    if not urls:
+        return None
+    rows = [[InlineKeyboardButton(text=label if i == 0 else f"{label} ({i + 1})", url=u)] for i, u in enumerate(urls)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def approval_keyboard(approval_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Подтвердить", callback_data=f"ap:{approval_id}:y"),
+        InlineKeyboardButton(text="✖️ Отклонить", callback_data=f"ap:{approval_id}:n"),
+    ]])
+
+
+class TelegramNotifier:
+    def __init__(self, bot: Bot, store: Store) -> None:
+        self.bot = bot
+        self.store = store
+
+    async def _send(self, chat_id: int, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
+        try:
+            await self.bot.send_message(chat_id, text[:TG_LIMIT], reply_markup=markup)
+        except TelegramAPIError as exc:
+            log.warning("Не удалось отправить сообщение %s: %s", chat_id, exc)
+
+    async def to_owner(self, school_id: int, text: str, approval_id: int | None = None) -> None:
+        school = self.store.school(school_id)
+        if not school or not school["owner_tg_id"]:
+            log.warning("У школы %s нет владельца — сообщение не отправлено", school_id)
+            return
+        markup = approval_keyboard(approval_id) if approval_id else None
+        prefix = f"🧾 Заявка №{approval_id} на подтверждение\n\n" if approval_id else ""
+        await self._send(school["owner_tg_id"], prefix + text, markup)
+
+    async def to_student(self, student_id: int, text: str, url: str | None = None, url_label: str = "Оплатить") -> None:
+        student = self.store.student(student_id)
+        if student:
+            await self._send(student["tg_id"], text, pay_keyboard([url] if url else [], url_label))
+
+
+class App:
+    def __init__(self, settings: Settings, store: Store, desk: PaymentDesk, agent: Agent, bot: Bot) -> None:
+        self.settings = settings
+        self.store = store
+        self.desk = desk
+        self.agent = agent
+        self.bot = bot
+        self.scheduler: Scheduler | None = None
+        self.bot_username = ""
+
+    # --- контексты ---------------------------------------------------------
+
+    def student_ctx(self, school_id: int, student: Row) -> Ctx:
+        return Ctx("student", school_id, self.desk.config(school_id), student["tg_id"], student)
+
+    def owner_ctx(self, school: Row) -> Ctx:
+        return Ctx("owner", school["id"], self.desk.config(school["id"]), school["owner_tg_id"])
+
+    def school_link(self, school_id: int) -> str:
+        return f"https://t.me/{self.bot_username}?start=s{school_id}"
+
+    # --- события от кассы и планировщика ----------------------------------
+
+    async def student_event(self, school_id: int, student_id: int, event: str, url: str | None) -> None:
+        student = self.store.student(student_id)
+        if student is None:
+            return
+        reply = await self.agent.handle_event(self.student_ctx(school_id, student), event)
+        urls = ([url] if url else []) + [u for u in reply.urls if u != url]
+        label = "Подтвердить оплату" if url else "Оплатить"
+        try:
+            await self.bot.send_message(student["tg_id"], reply.text[:TG_LIMIT], reply_markup=pay_keyboard(urls, label))
+        except TelegramAPIError as exc:
+            log.warning("Не удалось отправить событие студенту: %s", exc)
+
+    async def summarize(self, school_id: int, student_id: int) -> str:
+        student = self.store.student(student_id)
+        if student is None:
+            return ""
+        return await self.agent.summarize_case(self.student_ctx(school_id, student))
+
+    # --- маршрутизация ------------------------------------------------------
+
+    def owned_school(self, tg_id: int) -> Row | None:
+        schools = self.store.schools_of_owner(tg_id)
+        return schools[0] if schools else None
+
+    async def answer(self, message: Message, reply: Reply) -> None:
+        await message.answer(reply.text[:TG_LIMIT], reply_markup=pay_keyboard(reply.urls))
+
+    def router(self) -> Router:
+        r = Router()
+
+        @r.message(CommandStart())
+        async def start(message: Message, command: CommandObject) -> None:
+            tg = message.from_user
+            assert tg is not None
+            arg = (command.args or "").strip()
+            match = re.fullmatch(r"s(\d+)", arg)
+            school = self.store.school(int(match.group(1))) if match else None
+            if school is None and not arg:
+                own = self.owned_school(tg.id)
+                if own:
+                    self.store.set_user(tg.id, tg.full_name, "owner", own["id"])
+                    await message.answer(self.owner_help(own))
+                    return
+                schools = self.store.schools()
+                school = schools[0] if len(schools) == 1 else None
+            if school is None:
+                await message.answer("Откройте бота по ссылке вашей школы.")
+                return
+            self.store.ensure_student(school["id"], tg.id, tg.full_name)
+            self.store.set_user(tg.id, tg.full_name, "student", school["id"])
+            cfg = self.desk.config(school["id"])
+            courses = "\n".join(f"• {c.title} — {fmt(c.total_kopecks)}" for c in cfg.courses)
+            await message.answer(
+                f"Здравствуйте! Я ИИ-менеджер школы «{cfg.name}». Расскажу о курсах, помогу выбрать, "
+                f"оформить и оплатить — целиком или по модулям.\n\n{courses}\n\nЧто вас интересует?"
+            )
+
+        @r.message(Command("claim"))
+        async def claim(message: Message) -> None:
+            tg = message.from_user
+            assert tg is not None
+            if not self.settings.demo_mode:
+                return
+            for school in self.store.schools():
+                if self.store.set_school_owner(school["id"], tg.id):
+                    self.store.set_user(tg.id, tg.full_name, "owner", school["id"])
+                    await message.answer("Вы стали владельцем демо-школы.\n\n" + self.owner_help(self.store.school(school["id"])))
+                    return
+            await message.answer("Свободных демо-школ нет.")
+
+        @r.message(Command("owner"))
+        async def owner_mode(message: Message) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if not own:
+                await message.answer("Вы не владелец школы.")
+                return
+            self.store.set_user(message.from_user.id, message.from_user.full_name, "owner", own["id"])
+            await message.answer("Режим владельца.\n\n" + self.owner_help(own))
+
+        @r.message(Command("student"))
+        async def student_mode(message: Message) -> None:
+            tg = message.from_user
+            assert tg is not None
+            own = self.owned_school(tg.id)
+            if not own:
+                await message.answer("Эта команда — для владельца, чтобы проверить бота глазами студента.")
+                return
+            self.store.ensure_student(own["id"], tg.id, tg.full_name)
+            self.store.set_user(tg.id, tg.full_name, "student", own["id"])
+            await message.answer("Режим студента вашей школы. Напишите, например: «Хочу научиться программировать». "
+                                 "Вернуться: /owner")
+
+        @r.message(Command("reset"))
+        async def reset(message: Message) -> None:
+            tg = message.from_user
+            assert tg is not None
+            user = self.store.user(tg.id)
+            if user and user["school_id"]:
+                self.store.clear_messages(user["school_id"], tg.id)
+            await message.answer("Историю диалога очистил.")
+
+        @r.message(Command("link"))
+        async def link(message: Message) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if own:
+                await message.answer(f"Ссылка для студентов:\n{self.school_link(own['id'])}")
+
+        @r.message(Command("journal"))
+        async def journal(message: Message) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if not own:
+                return
+            rows = list(reversed(self.store.journal(own["id"], limit=15)))
+            text = "\n".join(f"{r['ts'][11:16]} [{r['actor']}] {r['text']}" for r in rows) or "Журнал пуст"
+            await message.answer("Журнал решений (UTC):\n" + text[-TG_LIMIT + 30:])
+
+        @r.message(Command("time"))
+        async def time_travel(message: Message, command: CommandObject) -> None:
+            assert message.from_user is not None
+            own = self.owned_school(message.from_user.id)
+            if not (own and self.settings.demo_mode):
+                return
+            m = re.fullmatch(r"\+?(\d{1,3})d", (command.args or "").strip())
+            if not m:
+                await message.answer("Формат: /time +29d — перемотать часы системы вперёд (демо).")
+                return
+            now = self.store.shift_clock(timedelta(days=int(m.group(1))))
+            self.store.log("owner", "clock", f"Демо: часы перемотаны на +{m.group(1)} дн.", own["id"])
+            await message.answer(f"⏩ Часы системы: {billing.local(now)}. Запускаю планировщик…")
+            if self.scheduler:
+                await self.scheduler.tick()
+            await message.answer("Планировщик отработал.")
+
+        @r.message(Command("tick"))
+        async def tick(message: Message) -> None:
+            assert message.from_user is not None
+            if self.owned_school(message.from_user.id) and self.scheduler:
+                await self.scheduler.tick()
+                await message.answer("Планировщик отработал.")
+
+        @r.callback_query(F.data.startswith("ap:"))
+        async def approval(callback: CallbackQuery) -> None:
+            _, approval_id, choice = (callback.data or "ap:0:n").split(":")
+            await callback.answer("Выполняю…")
+            if isinstance(callback.message, Message):
+                await callback.message.edit_reply_markup(reply_markup=None)
+            result = await self.desk.decide(int(approval_id), choice == "y", callback.from_user.id)
+            if isinstance(callback.message, Message):
+                verdict = "✅ Подтверждено" if choice == "y" else "✖️ Отклонено"
+                await callback.message.edit_text(f"{callback.message.text}\n\n{verdict}. {result}"[:TG_LIMIT])
+
+        @r.message(F.text)
+        async def text(message: Message) -> None:
+            tg = message.from_user
+            assert tg is not None and message.text is not None
+            user = self.store.user(tg.id)
+            if user is None or not user["school_id"]:
+                own = self.owned_school(tg.id)
+                if own:
+                    self.store.set_user(tg.id, tg.full_name, "owner", own["id"])
+                    user = self.store.user(tg.id)
+                else:
+                    await message.answer("Откройте бота по ссылке вашей школы.")
+                    return
+            assert user is not None
+            async with ChatActionSender.typing(bot=self.bot, chat_id=message.chat.id):
+                if user["mode"] == "owner":
+                    own = self.owned_school(tg.id)
+                    if not own:
+                        await message.answer("Вы не владелец школы.")
+                        return
+                    reply = await self.agent.reply(self.owner_ctx(own), message.text)
+                else:
+                    student = self.store.ensure_student(user["school_id"], tg.id, tg.full_name)
+                    reply = await self.agent.reply(self.student_ctx(user["school_id"], student), message.text)
+            await self.answer(message, reply)
+
+        return r
+
+    def owner_help(self, school: Row | None) -> str:
+        if school is None:
+            return ""
+        return (
+            f"Школа «{school['name']}».\n"
+            f"Ссылка для студентов: {self.school_link(school['id'])}\n\n"
+            "Пишите вопросы обычным текстом: «кто не оплатил?», «сколько собрали за неделю?», «какие чеки не прошли?».\n"
+            "Команды: /journal — журнал решений агента, /student — посмотреть глазами студента, "
+            "/owner — вернуться, /time +29d — перемотать часы (демо), /link — ссылка для студентов."
+        )
+
+
+def build_bot(token: str) -> Bot:
+    return Bot(token, default=DefaultBotProperties(parse_mode=None, link_preview_is_disabled=True))
+
+
+async def run_bot(app: App, scheduler: Scheduler) -> None:
+    app.scheduler = scheduler
+    me = await app.bot.get_me()
+    app.bot_username = me.username or ""
+    dp = Dispatcher()
+    dp.include_router(app.router())
+    log.info("Бот @%s запущен", app.bot_username)
+    task = asyncio.create_task(scheduler.run_forever())
+    try:
+        await dp.start_polling(app.bot)
+    finally:
+        task.cancel()
+
