@@ -1,0 +1,53 @@
+{
+  "tool": "create_payment",
+  "arguments": {
+    "amount": {
+      "value": "100.00",
+      "currency": "RUB"
+    },
+    "description": "Модуль 2 курса «Python с нуля» (автоплатёж)",
+    "payment_method_id": "32a5f537-000f-5001-8000-1da908e484b5",
+    "receipt": {
+      "customer": {
+        "email": "buyer@example.com"
+      },
+      "items": [
+        {
+          "description": "Модуль 2 курса «Python с нуля»",
+          "amount": {
+            "value": "100.00",
+            "currency": "RUB"
+          },
+          "vat_code": 1,
+          "quantity": 1,
+          "measure": "piece",
+          "payment_subject": "service",
+          "payment_mode": "full_prepayment"
+        }
+      ],
+      "internet": true,
+      "tax_system_code": 1
+    }
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"id\":\"32a5f65a-000f-5001-8000-159457e512c5\",\"status\":\"canceled\",\"amount\":{\"value\":\"100.00\",\"currency\":\"RUB\"},\"description\":\"Модуль 2 курса «Python с нуля» (автоплатёж)\",\"payment_method_id\":\"32a5f537-000f-5001-8000-1da908e484b5\",\"created_at\":\"2026-12-05T10:08:26.042Z\"}"
+      }
+    ],
+    "structured_content": {
+      "id": "32a5f65a-000f-5001-8000-159457e512c5",
+      "status": "canceled",
+      "amount": {
+        "value": "100.00",
+        "currency": "RUB"
+      },
+      "description": "Модуль 2 курса «Python с нуля» (автоплатёж)",
+      "payment_method_id": "32a5f537-000f-5001-8000-1da908e484b5",
+      "created_at": "2026-12-05T10:08:26.042Z"
+    },
+    "is_error": false,
+    "result_type": "complete"
+  }
+}

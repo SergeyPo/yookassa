@@ -1,0 +1,53 @@
+{
+  "tool": "create_refund",
+  "arguments": {
+    "payment_id": "32a5f433-000f-5001-8000-1ee62eab8b19",
+    "amount": {
+      "value": "50.00",
+      "currency": "RUB"
+    },
+    "description": "Частичный возврат за неначатый модуль",
+    "receipt": {
+      "customer": {
+        "email": "buyer@example.com"
+      },
+      "items": [
+        {
+          "description": "Модуль 1 курса «Python с нуля»",
+          "amount": {
+            "value": "50.00",
+            "currency": "RUB"
+          },
+          "vat_code": 1,
+          "quantity": 1,
+          "measure": "piece",
+          "payment_subject": "service",
+          "payment_mode": "full_prepayment"
+        }
+      ],
+      "internet": true,
+      "tax_system_code": 1
+    }
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"id\":\"32a5f525-0015-5001-8000-1b4ce02a08f0\",\"payment_id\":\"32a5f433-000f-5001-8000-1ee62eab8b19\",\"status\":\"succeeded\",\"amount\":{\"value\":\"50.00\",\"currency\":\"RUB\"},\"created_at\":\"2026-12-05T10:03:17.372Z\",\"description\":\"Частичный возврат за неначатый модуль\"}"
+      }
+    ],
+    "structured_content": {
+      "id": "32a5f525-0015-5001-8000-1b4ce02a08f0",
+      "payment_id": "32a5f433-000f-5001-8000-1ee62eab8b19",
+      "status": "succeeded",
+      "amount": {
+        "value": "50.00",
+        "currency": "RUB"
+      },
+      "created_at": "2026-12-05T10:03:17.372Z",
+      "description": "Частичный возврат за неначатый модуль"
+    },
+    "is_error": false,
+    "result_type": "complete"
+  }
+}

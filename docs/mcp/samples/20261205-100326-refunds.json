@@ -1,0 +1,31 @@
+{
+  "tool": "get_refunds",
+  "arguments": {
+    "payment_id": "32a5f433-000f-5001-8000-1ee62eab8b19"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"items\":[{\"id\":\"32a5f525-0015-5001-8000-1b4ce02a08f0\",\"payment_id\":\"32a5f433-000f-5001-8000-1ee62eab8b19\",\"status\":\"succeeded\",\"amount\":{\"value\":\"50.00\",\"currency\":\"RUB\"},\"created_at\":\"2026-12-05T10:03:17.372Z\",\"description\":\"Частичный возврат за неначатый модуль\"}]}"
+      }
+    ],
+    "structured_content": {
+      "items": [
+        {
+          "id": "32a5f525-0015-5001-8000-1b4ce02a08f0",
+          "payment_id": "32a5f433-000f-5001-8000-1ee62eab8b19",
+          "status": "succeeded",
+          "amount": {
+            "value": "50.00",
+            "currency": "RUB"
+          },
+          "created_at": "2026-12-05T10:03:17.372Z",
+          "description": "Частичный возврат за неначатый модуль"
+        }
+      ]
+    },
+    "is_error": false,
+    "result_type": "complete"
+  }
+}

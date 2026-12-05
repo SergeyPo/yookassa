@@ -1,0 +1,53 @@
+{
+  "tool": "create_payment",
+  "arguments": {
+    "amount": {
+      "value": "100.00",
+      "currency": "RUB"
+    },
+    "description": "Модуль 1 курса «Python с нуля»",
+    "receipt": {
+      "customer": {
+        "email": "buyer@example.com"
+      },
+      "items": [
+        {
+          "description": "Модуль 1 курса «Python с нуля»",
+          "amount": {
+            "value": "100.00",
+            "currency": "RUB"
+          },
+          "vat_code": 1,
+          "quantity": 1,
+          "measure": "piece",
+          "payment_subject": "service",
+          "payment_mode": "full_prepayment"
+        }
+      ],
+      "internet": true,
+      "tax_system_code": 1
+    },
+    "save_payment_method": "required"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"id\":\"32a5f535-000f-5001-a000-1587114ed293\",\"status\":\"pending\",\"amount\":{\"value\":\"100.00\",\"currency\":\"RUB\"},\"confirmation_url\":\"https://yoomoney.ru/checkout/payments/v2/contract?orderId=32a5f535-000f-5001-a000-1587114ed293\",\"description\":\"Модуль 1 курса «Python с нуля»\",\"created_at\":\"2026-12-05T10:03:33.217Z\"}"
+      }
+    ],
+    "structured_content": {
+      "id": "32a5f535-000f-5001-a000-1587114ed293",
+      "status": "pending",
+      "amount": {
+        "value": "100.00",
+        "currency": "RUB"
+      },
+      "confirmation_url": "https://yoomoney.ru/checkout/payments/v2/contract?orderId=32a5f535-000f-5001-a000-1587114ed293",
+      "description": "Модуль 1 курса «Python с нуля»",
+      "created_at": "2026-12-05T10:03:33.217Z"
+    },
+    "is_error": false,
+    "result_type": "complete"
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "tool": "get_receipts",
+  "arguments": {
+    "payment_id": "32a5f433-000f-5001-8000-1ee62eab8b19"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"items\":[{\"id\":\"ra-32a5f500-0001-0050-35a1-d73ce95085c3\",\"type\":\"payment\",\"payment_id\":\"32a5f433-000f-5001-8000-1ee62eab8b19\",\"status\":\"succeeded\",\"fiscal_document_number\":\"397509892\",\"fiscal_storage_number\":\"9286000100001341\",\"fiscal_attribute\":\"639564984\",\"registered_at\":\"2026-12-05T10:03:01.000Z\",\"items\":[{\"description\":\"Модуль 1 курса «Python с нуля»\",\"amount\":{\"value\":\"100.00\",\"currency\":\"RUB\"},\"vat_code\":1,\"quantity\":1.000,\"measure\":\"piece\",\"payment_subject\":\"service\",\"payment_mode\":\"full_prepayment\"}],\"tax_system_code\":1}]}"
+      }
+    ],
+    "structured_content": {
+      "items": [
+        {
+          "id": "ra-32a5f500-0001-0050-35a1-d73ce95085c3",
+          "type": "payment",
+          "payment_id": "32a5f433-000f-5001-8000-1ee62eab8b19",
+          "status": "succeeded",
+          "fiscal_document_number": "397509892",
+          "fiscal_storage_number": "9286000100001341",
+          "fiscal_attribute": "639564984",
+          "registered_at": "2026-12-05T10:03:01.000Z",
+          "items": [
+            {
+              "description": "Модуль 1 курса «Python с нуля»",
+              "amount": {
+                "value": "100.00",
+                "currency": "RUB"
+              },
+              "vat_code": 1,
+              "quantity": 1.0,
+              "measure": "piece",
+              "payment_subject": "service",
+              "payment_mode": "full_prepayment"
+            }
+          ],
+          "tax_system_code": 1
+        }
+      ]
+    },
+    "is_error": false,
+    "result_type": "complete"
+  }
+}
