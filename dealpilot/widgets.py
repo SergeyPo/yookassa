@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from typing import Any
 
@@ -55,6 +56,15 @@ class Widgets:
     def __init__(self, store: Store, desk: PaymentDesk) -> None:
         self.store = store
         self.desk = desk
+        self.bot_username = ""  # нужен для ссылок «Программа» на страницу курса внутри бота
+
+    def program_link(self, school_id: int, course: Course) -> str | None:
+        """Своя страница программы школы или deep link в бота, который пришлёт программу текстом."""
+        if course.program_url:
+            return course.program_url
+        if self.bot_username:
+            return f"https://t.me/{self.bot_username}?start=p{school_id}_{course.id}"
+        return None
 
     def _btn(self, tg_id: int, school_id: int, label: str, action: str, **payload: Any) -> InlineKeyboardButton:
         choice_id = self.store.add_choice(tg_id, school_id, label, action, payload)
@@ -63,11 +73,15 @@ class Widgets:
     def _say(self, tg_id: int, school_id: int, label: str, say: str) -> InlineKeyboardButton:
         return self._btn(tg_id, school_id, label, "say", say=say)
 
-    def build(self, ctx: Ctx, widget: tuple[str, str | None]) -> Markup | None:
+    def build(self, ctx: Ctx, widget: tuple[str, str | None]) -> tuple[str | None, Markup | None]:
+        """(HTML-блок, который добавить к тексту, клавиатура)."""
         name, arg = widget
-        cfg, tg, sid = ctx.cfg, ctx.tg_id, ctx.school_id
         if name == "courses":
-            return self.courses(cfg, tg, sid)
+            return self.courses(ctx.cfg, ctx.tg_id, ctx.school_id)
+        return None, self._keyboard(ctx, name, arg)
+
+    def _keyboard(self, ctx: Ctx, name: str, arg: str | None) -> Markup | None:
+        cfg, tg, sid = ctx.cfg, ctx.tg_id, ctx.school_id
         if name == "plan":
             course = cfg.course(arg or "")
             if course is None:
@@ -98,17 +112,22 @@ class Widgets:
             )
         return None
 
-    def courses(self, cfg: SchoolConfig, tg_id: int, school_id: int) -> InlineKeyboardMarkup:
-        rows = []
+    def courses(self, cfg: SchoolConfig, tg_id: int, school_id: int) -> tuple[str, InlineKeyboardMarkup]:
+        """Список курсов в тексте (цена, описание, ссылка «Программа») и кнопки выбора на всю ширину."""
+        lines, rows = [], []
         for c in cfg.courses:
-            choose = self._say(tg_id, school_id, f"{c.title} — {fmt(c.total_kopecks)}",
-                               f"Интересует курс «{c.title}»")
-            program = (
-                InlineKeyboardButton(text="Программа ↗", url=c.program_url) if c.program_url
-                else self._btn(tg_id, school_id, "Программа", "program", course_id=c.id)
-            )
-            rows.append([choose, program])
-        return InlineKeyboardMarkup(inline_keyboard=rows)
+            link = self.program_link(school_id, c)
+            program = f' · <a href="{html.escape(link, quote=True)}">Программа</a>' if link else ""
+            lines.append(f"• <b>{html.escape(c.title)}</b> — {fmt(c.total_kopecks)}{program}")
+            if c.summary:
+                lines.append(f"   {html.escape(c.summary)}")
+            rows.append([self._say(tg_id, school_id, c.title, f"Интересует курс «{c.title}»")])
+        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+    def choose_course_keyboard(self, tg_id: int, school_id: int, course: Course) -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            self._say(tg_id, school_id, "Выбрать этот курс", f"Интересует курс «{course.title}»")
+        ]])
 
     # --- карточка заказа ----------------------------------------------------
 

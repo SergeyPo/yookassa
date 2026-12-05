@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import re
 import time
@@ -76,15 +77,19 @@ class LiveMessage:
             return
         await self._show(text)
 
-    async def finish(self, text: str, markup: InlineKeyboardMarkup | None) -> None:
-        await self._show(text.strip()[:TG_LIMIT] or "…", markup, final=True)
+    async def finish(self, text: str, markup: InlineKeyboardMarkup | None, parse_mode: str | None = None) -> None:
+        await self._show(text.strip()[:TG_LIMIT] or "…", markup, final=True, parse_mode=parse_mode)
 
-    async def _show(self, text: str, markup: InlineKeyboardMarkup | None = None, final: bool = False) -> None:
+    async def _show(
+        self, text: str, markup: InlineKeyboardMarkup | None = None, final: bool = False,
+        parse_mode: str | None = None,
+    ) -> None:
         try:
             if self.message is None:
-                self.message = await self.bot.send_message(self.chat_id, text, reply_markup=markup)
-            elif text != self.shown or (final and markup is not None):
-                await self.message.edit_text(text, reply_markup=markup)
+                self.message = await self.bot.send_message(self.chat_id, text, reply_markup=markup,
+                                                           parse_mode=parse_mode)
+            elif text != self.shown or (final and (markup is not None or parse_mode)):
+                await self.message.edit_text(text, reply_markup=markup, parse_mode=parse_mode)
             self.shown = text
             self.last = time.monotonic()
         except TelegramBadRequest as exc:
@@ -151,12 +156,14 @@ class App:
     async def deliver(self, ctx: Ctx, live: LiveMessage, reply: Reply, pay_label: str = "Оплатить") -> None:
         """Финальный ответ: текст без меток + кнопки оплаты или виджет + карточка заказа."""
         text, widget = extract(reply.text)
-        markup = pay_keyboard(reply.urls, pay_label)
+        extra, markup = None, pay_keyboard(reply.urls, pay_label)
         if markup is None and widget and ctx.role == "student":
-            markup = self.widgets.build(ctx, widget)
+            extra, markup = self.widgets.build(ctx, widget)
         if isinstance(markup, ReplyKeyboardMarkup):
             await live.finish(text, None)
             await self._send(ctx.tg_id, "Нажмите кнопку ниже или напишите email.", markup)
+        elif extra:
+            await live.finish(f"{html.escape(text)}\n\n{extra}", markup, parse_mode="HTML")
         else:
             await live.finish(text, markup)
         if reply.enrollment_id and ctx.role == "student":
@@ -164,9 +171,9 @@ class App:
             if card:
                 await self._send(ctx.tg_id, card[0], card[1])
 
-    async def _send(self, chat_id: int, text: str, markup=None) -> None:
+    async def _send(self, chat_id: int, text: str, markup=None, parse_mode: str | None = None) -> None:
         try:
-            await self.bot.send_message(chat_id, text[:TG_LIMIT], reply_markup=markup)
+            await self.bot.send_message(chat_id, text[:TG_LIMIT], reply_markup=markup, parse_mode=parse_mode)
         except TelegramAPIError as exc:
             log.warning("Не удалось отправить сообщение: %s", exc)
 
@@ -211,6 +218,10 @@ class App:
             tg = message.from_user
             assert tg is not None
             arg = (command.args or "").strip()
+            program = re.fullmatch(r"p(\d+)_([a-z0-9-]+)", arg)
+            if program:
+                await self.show_program(message, int(program.group(1)), program.group(2))
+                return
             match = re.fullmatch(r"s(\d+)", arg)
             school = self.store.school(int(match.group(1))) if match else None
             if school is None and not arg:
@@ -227,11 +238,12 @@ class App:
             self.store.ensure_student(school["id"], tg.id, tg.full_name)
             self.store.set_user(tg.id, tg.full_name, "student", school["id"])
             cfg = self.desk.config(school["id"])
+            block, markup = self.widgets.courses(cfg, tg.id, school["id"])
             await message.answer(
-                f"Здравствуйте! Я ИИ-менеджер школы «{cfg.name}». Расскажу о курсах, помогу выбрать, "
-                "оформить и оплатить — целиком или по модулям.\n\nВыберите курс или просто напишите, "
-                "чему хотите научиться.",
-                reply_markup=self.widgets.courses(cfg, tg.id, school["id"]),
+                f"Здравствуйте! Я ИИ-менеджер школы «{html.escape(cfg.name)}». Расскажу о курсах, помогу "
+                f"выбрать, оформить и оплатить — целиком или по модулям.\n\n{block}\n\n"
+                "Выберите курс кнопкой или просто напишите, чему хотите научиться.",
+                reply_markup=markup, parse_mode="HTML",
             )
 
         @r.message(Command("claim"))
@@ -472,6 +484,21 @@ class App:
 
         return r
 
+    async def show_program(self, message: Message, school_id: int, course_id: str) -> None:
+        tg = message.from_user
+        assert tg is not None
+        school = self.store.school(school_id)
+        course = self.desk.config(school_id).course(course_id) if school else None
+        if course is None:
+            await message.answer("Курс не найден.")
+            return
+        user = self.store.user(tg.id)
+        if not (user and user["mode"] == "owner"):
+            self.store.ensure_student(school_id, tg.id, tg.full_name)
+            self.store.set_user(tg.id, tg.full_name, "student", school_id)
+        await message.answer(program_text(course),
+                             reply_markup=self.widgets.choose_course_keyboard(tg.id, school_id, course))
+
     async def onboarding_step(self, message: Message, step: str) -> None:
         tg = message.from_user
         assert tg is not None and message.text is not None
@@ -515,6 +542,7 @@ async def run_bot(app: App, scheduler: Scheduler) -> None:
     app.scheduler = scheduler
     me = await app.bot.get_me()
     app.bot_username = me.username or ""
+    app.widgets.bot_username = app.bot_username
     dp = Dispatcher()
     dp.include_router(app.router())
     log.info("Бот @%s запущен", app.bot_username)

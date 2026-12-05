@@ -17,11 +17,11 @@ def test_markers_are_stripped():
 
 def test_plan_buttons_use_catalog_prices(env):
     w = Widgets(env.store, env.desk)
-    plan = labels(w.build(env.ctx(), ("plan", "python-basic")))
+    plan = labels(w.build(env.ctx(), ("plan", "python-basic"))[1])
     assert plan == ["Сразу — 19 600 ₽", "По модулям — 4 × 4 900 ₽"]
-    only_full = labels(w.build(env.ctx(), ("plan", "git-weekend")))
+    only_full = labels(w.build(env.ctx(), ("plan", "git-weekend"))[1])
     assert only_full == ["Сразу — 1 990 ₽"]
-    assert w.build(env.ctx(), ("plan", "no-such-course")) is None
+    assert w.build(env.ctx(), ("plan", "no-such-course")) == (None, None)
 
 
 async def test_order_card_and_confirm_create_payment_once(env):
@@ -49,3 +49,12 @@ async def test_other_student_cannot_confirm(env):
         Ctx("student", env.school_id, env.cfg, 2002, other), started["enrollment_id"]
     )
     assert "error" in result and not env.gateway.calls
+
+
+def test_courses_list_has_program_links_and_full_width_buttons(env):
+    w = Widgets(env.store, env.desk)
+    w.bot_username = "TestBot"
+    block, markup = w.courses(env.cfg, 1001, env.school_id)
+    assert all(len(row) == 1 for row in markup.inline_keyboard)
+    assert f'https://t.me/TestBot?start=p{env.school_id}_python-basic">Программа</a>' in block
+    assert "19\u00a0600\u00a0₽" in block
