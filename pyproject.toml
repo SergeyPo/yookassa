@@ -10,6 +10,7 @@ dependencies = [
     "openai>=1.60",
     "pydantic>=2.7",
     "cryptography>=43",
+    "pypdf>=7.2.0",
 ]
 
 [dependency-groups]

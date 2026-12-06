@@ -165,6 +165,19 @@ class Store:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Новые колонки для уже созданных баз (без потери данных)."""
+        wanted = {
+            "schools": {"bot_token_enc": "TEXT NOT NULL DEFAULT ''", "bot_username": "TEXT NOT NULL DEFAULT ''"},
+            "students": {"bot_id": "INTEGER NOT NULL DEFAULT 0"},
+        }
+        for table, cols in wanted.items():
+            have = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            for name, ddl in cols.items():
+                if name not in have:
+                    self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
 
     # --- служебное -------------------------------------------------------
 
@@ -229,6 +242,17 @@ class Store:
 
     def set_school_token(self, school_id: int, token_enc: str) -> None:
         self._exec("UPDATE schools SET mcp_token_enc = ? WHERE id = ?", (token_enc, school_id))
+
+    def set_school_bot(self, school_id: int, token_enc: str, username: str) -> None:
+        self._exec("UPDATE schools SET bot_token_enc = ?, bot_username = ? WHERE id = ?",
+                   (token_enc, username, school_id))
+
+    def school_by_bot(self, username: str) -> Row | None:
+        return self._one("SELECT * FROM schools WHERE bot_username = ? AND bot_username != ''", (username,))
+
+    def set_student_bot(self, student_id: int, bot_id: int) -> None:
+        """Через какого бота студент пишет — туда же уходят напоминания и ссылки на оплату."""
+        self._exec("UPDATE students SET bot_id = ? WHERE id = ? AND bot_id != ?", (bot_id, student_id, bot_id))
 
     def school(self, school_id: int) -> Row | None:
         return self._one("SELECT * FROM schools WHERE id = ?", (school_id,))

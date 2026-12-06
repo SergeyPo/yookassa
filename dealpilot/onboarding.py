@@ -22,6 +22,7 @@ from .desk import PaymentDesk
 from .mcp_gateway import McpError
 from .models import SchoolConfig
 from .money import fmt
+from .sitefetch import find_urls, site_text
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +105,9 @@ PARSE_SYSTEM = """Ты помогаешь владельцу онлайн-шко
 - Чеки: если система налогообложения и НДС не указаны — УСН «доходы» (2) и без НДС (1).
 - Если в описании есть ссылки на программы курсов — укажи их в program_url. Ссылки не придумывай.
 - Ничего не выдумывай о содержании курсов. Всё, что ты допустил сам, перечисли в assumptions.
-- Если описание дополняется исправлениями владельца — примени их к предыдущей версии и верни полный каталог заново."""
+- Если описание дополняется исправлениями владельца — примени их к предыдущей версии и верни полный каталог заново.
+- Если дан текст сайта или документа школы — курсы, цены, длительность, число модулей или месяцев и условия возврата бери оттуда. Цена за месяц — это цена модуля длиной 30 дней. program_url бери только из адресов страниц и ссылок, которые есть в тексте. Отзывы, таймеры акций и маркетинговые обещания не переноси. Скидки «только сегодня» не учитывай, бери обычную цену и упомяни это в assumptions.
+- Ответы владельца на вопросы анкеты важнее текста сайта."""
 
 
 def vat_text(code: int) -> str:
@@ -246,6 +249,8 @@ class Onboarding:
             "и в конце понадобится MCP-токен магазина ЮKassa — тестовый (на хакатоне его выдаёт "
             "@yookassa_hack_dev_bot) или настоящий. Попробовать можно без токена.\n"
             "Ответы сохраняются на 48 часов — можно прерваться и вернуться. Отменить: /cancel\n\n"
+            "⚡️ Быстрее всего — пришлите ссылку на сайт или лендинг школы либо файл с прайсом (PDF, DOCX, TXT): "
+            "я сам соберу курсы, цены и условия, вам останется проверить.\n\n"
         )
         prompt = self.question(0)
         prompt.text = intro + prompt.text
@@ -293,6 +298,12 @@ class Onboarding:
         if not text:
             return self.question(index)
         state.setdefault("answers", {})[QUESTIONS[index]["key"]] = text[:3000]
+        urls = find_urls(text) if index <= 1 else []
+        if urls:
+            sources = state.setdefault("sources", [])
+            sources += [u for u in urls if u not in sources]
+            if index == 0 and len(text.split()) <= len(urls) + 3:
+                return self._quick_build(tg_id, state, owner_contact, "⏳ Читаю сайт и собираю каталог…")
         if index + 1 < len(QUESTIONS):
             state["step"] = f"q{index + 1}"
             self._save(tg_id, state)
@@ -300,6 +311,40 @@ class Onboarding:
         state["step"] = "building"
         self._save(tg_id, state)
         return Prompt("⏳ Собираю каталог из ваших ответов…", build=True)
+
+    def _quick_build(self, tg_id: int, state: dict[str, Any], owner_contact: str, status: str) -> Prompt:
+        """Каталог по сайту или файлу: остальные вопросы пропускаем, владелец проверит итог."""
+        answers = state.setdefault("answers", {})
+        if find_urls(answers.get("name", "")):
+            answers.pop("name")  # в «названии» была только ссылка — название возьмём с сайта
+        answers.setdefault("curator", f"владелец школы, {owner_contact}" if owner_contact else "владелец школы")
+        state["quick"] = True
+        state["step"] = "building"
+        self._save(tg_id, state)
+        return Prompt(status, build=True)
+
+    def accept_document(self, tg_id: int, filename: str, data: bytes, owner_contact: str = "") -> Prompt | None:
+        """Файл с прайсом или программой на первых вопросах анкеты. None — анкета не на вопросе."""
+        state = self.state(tg_id)
+        if not state or state.get("step") not in ("q0", "q1"):
+            return None
+        text = document_text(filename, data)
+        if not text.strip():
+            return Prompt("Не получилось достать текст из файла. Подойдут PDF с текстом, DOCX, TXT или "
+                          "ссылка на сайт. Можно и просто ответить на вопрос текстом.")
+        state["document"] = {"name": filename[:100], "text": text[:20000]}
+        return self._quick_build(tg_id, state, owner_contact, f"⏳ Читаю «{filename[:60]}» и собираю каталог…")
+
+    async def _sources_text(self, urls: list[str]) -> tuple[str, list[str]]:
+        """Тексты сайтов по ссылкам владельца и список того, что прочитать не удалось."""
+        blocks, problems = [], []
+        for url in urls[:3]:
+            text, error = await site_text(url)
+            if text:
+                blocks.append(f"Текст сайта школы ({url}):\n{text}")
+            else:
+                problems.append(f"{url}: {error}")
+        return "\n\n".join(blocks), problems
 
     def button_value(self, index: int, choice: str) -> str:
         if choice == "back":
@@ -310,14 +355,33 @@ class Onboarding:
         """Все ответы собраны: сильная модель строит каталог, код проверяет схемой."""
         state = self.state(tg_id) or {}
         answers = state.get("answers", {})
-        text = "\n".join(f"{q['title']}: {answers.get(q['key'], '—')}" for q in QUESTIONS)
+        text = "Ответы владельца:\n" + "\n".join(
+            f"{q['title']}: {answers.get(q['key'], 'не указано')}" for q in QUESTIONS)
+        site, problems = await self._sources_text(state.get("sources", []))
+        if site:
+            text += "\n\n" + site
+        doc = state.get("document")
+        if doc:
+            text += f"\n\nТекст документа школы «{doc['name']}»:\n{doc['text']}"
+        if state.get("quick") and not site and not doc:
+            state.update({"step": "q0", "quick": False, "sources": []})
+            self._save(tg_id, state)
+            prompt = self.question(0)
+            prompt.text = (f"Не получилось прочитать сайт — {'; '.join(problems) or 'нет текста'}.\n"
+                           "Ответим на вопросы — это пара минут.\n\n" + prompt.text)
+            return prompt
         cfg, assumptions, error = await self._parse(text, None)
         if cfg is None:
             state["step"] = "q1"
+            state["quick"] = False
             self._save(tg_id, state)
             prompt = self.question(1)
             prompt.text = f"Не получилось собрать каталог: {error}\nОпишите курсы чуть подробнее.\n\n" + prompt.text
             return prompt
+        if problems:
+            assumptions = [f"не открылась ссылка {p}" for p in problems] + assumptions
+        if state.get("quick"):
+            assumptions.append("возврат, куратор и налоги — по сайту или стандартные; поправьте, если не так")
         state.update({"step": "confirm", "draft": json.loads(cfg.model_dump_json()), "assumptions": assumptions})
         self._save(tg_id, state)
         return self.confirm_prompt(cfg, assumptions, edit=False)
@@ -334,7 +398,12 @@ class Onboarding:
     async def accept_correction(self, tg_id: int, text: str) -> Prompt:
         """Исправления текстом к собранному каталогу (и при подключении, и при /edit)."""
         state = self.state(tg_id) or {}
+        site, problems = await self._sources_text(find_urls(text))
+        if site:
+            text += "\n\nОбнови каталог по тексту сайта:\n" + site
         cfg, assumptions, error = await self._parse(text, state.get("draft"))
+        if problems:
+            assumptions = [f"не открылась ссылка {p}" for p in problems] + assumptions
         if cfg is None:
             return Prompt(f"Не получилось применить изменения: {error}\nСформулируйте, пожалуйста, иначе.")
         state.update({"step": "confirm", "draft": json.loads(cfg.model_dump_json()), "assumptions": assumptions})
@@ -450,7 +519,8 @@ class Onboarding:
         return Prompt(
             "Сейчас в школе так:\n\n" + config_summary(cfg, []) +
             "\n\nЧто изменить? Напишите своими словами, например: «Python подорожал до 5 500 ₽ за модуль», "
-            "«добавь курс SQL за 9 900 ₽, 2 модуля», «возврат 30 дней», «куратор — Анна, @anna».\n"
+            "«добавь курс SQL за 9 900 ₽, 2 модуля», «возврат 30 дней», «куратор — Анна, @anna» "
+            "или «обнови цены по сайту https://…».\n"
             "Отменить: /cancel"
         )
 
@@ -493,3 +563,30 @@ class Onboarding:
                 messages.append({"role": "tool", "tool_call_id": calls[0].id,
                                  "content": f"Ошибка проверки: {error}. Исправь и вызови снова."})
         return None, [], error
+
+
+def document_text(filename: str, data: bytes) -> str:
+    """Текст из файла владельца: PDF (текстовый слой), DOCX, TXT/CSV/MD."""
+    name = filename.lower()
+    try:
+        if name.endswith(".pdf"):
+            import io
+
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(data))
+            return "\n".join((page.extract_text() or "") for page in reader.pages[:30])
+        if name.endswith(".docx"):
+            import io
+            import re
+            import zipfile
+
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                xml = z.read("word/document.xml").decode("utf-8", errors="replace")
+            xml = re.sub(r"</w:p>", "\n", xml)
+            return re.sub(r"<[^>]+>", "", xml)
+        if name.endswith((".txt", ".md", ".csv")):
+            return data.decode("utf-8", errors="replace")
+    except Exception as exc:  # noqa: BLE001 — битый файл = просто нет текста
+        log.info("Не удалось прочитать файл %s: %s", filename, exc)
+    return ""

@@ -78,7 +78,9 @@ class PaymentDesk:
             if school["mcp_token_enc"]:
                 self._gateways[school_id] = McpGateway(self.mcp_url, self.tokens.open(school["mcp_token_enc"]))
             else:
-                self._gateways[school_id] = SandboxGateway(self.store, school_id, self.bot_username)
+                # тестовая «оплата» открывается в том боте, где студент: своём боте школы или общем
+                username = school.get("bot_username") or self.bot_username
+                self._gateways[school_id] = SandboxGateway(self.store, school_id, username)
         return self._gateways[school_id]
 
     def attach_token(self, school_id: int, token: str) -> None:
@@ -88,6 +90,9 @@ class PaymentDesk:
         for pay in self.store.unprocessed_payments():
             if pay["school_id"] == school_id and is_sandbox_id(pay["id"]):
                 self.store.mark_payment_processed(pay["id"])
+
+    def forget_gateway(self, school_id: int) -> None:
+        self._gateways.pop(school_id, None)
 
     def gateway_for_token(self, token: str) -> McpGateway:
         return McpGateway(self.mcp_url, token)
