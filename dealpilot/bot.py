@@ -251,7 +251,7 @@ class App:
 
         if fixed:
             @r.message(Command(commands=["claim", "owner", "student", "link", "journal", "weblog", "time", "tick",
-                                         "new", "edit", "token", "use", "bot", "cancel"]))
+                                         "new", "edit", "token", "use", "bot", "cancel", "menu"]))
             async def owner_elsewhere(message: Message) -> None:
                 main = self.master.bot_username if self.master else ""
                 await message.answer(f"Это бот для студентов школы. Управление школой — в @{main}.")
@@ -279,7 +279,7 @@ class App:
                 own = self.owned_school(tg.id)
                 if own and not arg:
                     self.store.set_user(tg.id, tg.full_name, "owner", own["id"])
-                    await message.answer(self.owner_help(own))
+                    await message.answer(self.owner_help(own), reply_markup=self.owner_menu(tg.id, own))
                     return
                 await self.landing(message.chat.id, tg.id)
                 return
@@ -306,7 +306,8 @@ class App:
                 await message.answer("Вы не владелец школы.")
                 return
             self.store.set_user(message.from_user.id, message.from_user.full_name, "owner", own["id"])
-            await message.answer("Режим владельца.\n\n" + self.owner_help(own))
+            await message.answer("Режим владельца.\n\n" + self.owner_help(own),
+                                 reply_markup=self.owner_menu(message.from_user.id, own))
 
         @r.message(Command("student"))
         async def student_mode(message: Message) -> None:
@@ -557,6 +558,15 @@ class App:
             if callback.data == "land:new":
                 await self.begin_onboarding(tg.id)
                 return
+            if callback.data == "land:menu":
+                await self.landing(tg.id, tg.id)
+                return
+            if callback.data == "land:owner":
+                own = self.owned_school(tg.id)
+                if own:
+                    self.store.set_user(tg.id, tg.full_name, "owner", own["id"])
+                    await self.bot.send_message(tg.id, self.owner_help(own), reply_markup=self.owner_menu(tg.id, own))
+                return
             school_id = int(callback.data.split(":")[2]) if callback.data.startswith("land:school:") else \
                 self.demo_school_id()
             school = self.store.school(school_id) if school_id else None
@@ -570,9 +580,14 @@ class App:
             assert message.from_user is not None
             own = None if fixed else self.owned_school(message.from_user.id)
             if own:
-                await message.answer(self.owner_help(own))
+                await message.answer(self.owner_help(own), reply_markup=self.owner_menu(message.from_user.id, own))
             else:
                 await self.landing(message.chat.id, message.from_user.id)
+
+        @r.message(Command("menu"))
+        async def menu_cmd(message: Message) -> None:
+            assert message.from_user is not None
+            await self.landing(message.chat.id, message.from_user.id)
 
         @r.callback_query(F.data.startswith("c:"))
         async def choice_button(callback: CallbackQuery) -> None:
@@ -732,8 +747,12 @@ class App:
                                               callback_data="ob:resume")])
         else:
             rows.append([InlineKeyboardButton(text="🏫 Подключить свою школу", callback_data="land:new")])
+        own = self.owned_school(tg_id)
+        if own:
+            rows.append([InlineKeyboardButton(text=f"🛠 Управлять школой «{own['name']}»"[:60],
+                                              callback_data="land:owner")])
         user = self.store.user(tg_id)
-        if user and user["school_id"] and user["school_id"] != demo:
+        if user and user["school_id"] and user["school_id"] != demo and not (own and own["id"] == user["school_id"]):
             school = self.store.school(user["school_id"])
             if school:
                 rows.append([InlineKeyboardButton(text=f"↩️ Вернуться в «{school['name']}»"[:60],
@@ -919,6 +938,18 @@ class App:
             self.desk.notifier.bots.pop(child.bot.id, None)
         await child.bot.session.close()
 
+    def owner_menu(self, tg_id: int, school: Row) -> InlineKeyboardMarkup:
+        """Кнопки под справкой владельца: выйти в главное меню, посмотреть демо, продолжить подключение."""
+        rows = []
+        demo = self.demo_school_id()
+        if demo and demo != school["id"] and self.store.school(demo):
+            rows.append([InlineKeyboardButton(text="🎓 Демо-школа глазами студента", callback_data="land:demo")])
+        where = self.onboarding.unfinished(tg_id)
+        if where:
+            rows.append([InlineKeyboardButton(text=f"▶️ Продолжить подключение ({where})", callback_data="ob:resume")])
+        rows.append([InlineKeyboardButton(text="🏠 Главное меню", callback_data="land:menu")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
     def owner_help(self, school: Row | None) -> str:
         if school is None:
             return ""
@@ -957,6 +988,7 @@ async def run_bot(app: App, scheduler: Scheduler) -> None:
         BotCommand(command="bot", description="Свой бот школы под её именем"),
         BotCommand(command="student", description="Посмотреть бота глазами студента"),
         BotCommand(command="help", description="Что умеет бот"),
+        BotCommand(command="menu", description="Главное меню: демо-школа, свои школы"),
     ])
     dp = Dispatcher()
     dp.include_router(app.router())
