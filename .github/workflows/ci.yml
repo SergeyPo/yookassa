@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Зависимости
+        run: uv sync --frozen
+      - name: Линтер
+        run: uvx ruff check dealpilot tests scripts
+      - name: Тесты (без сети, ЮKassa и модель подменены)
+        run: uv run pytest -q

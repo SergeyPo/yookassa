@@ -80,7 +80,7 @@ async def test_launch_without_token(env):
     ob = make(env)
     ob.start(556)
     for answer in ["Школа", "Курс", "возврат 14 дней", "@me", "УСН"]:
-        last = ob.answer(556, answer)
+        ob.answer(556, answer)
     await ob.build_draft(556)
     ob.approve_draft(556)
     school_id = ob.launch_sandbox(556, "Владелец")

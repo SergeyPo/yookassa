@@ -24,3 +24,21 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S"]
+ignore = [
+    "S101",  # assert в тестах и как проверка инвариантов
+    "S110",  # try/except/pass там, где сбой Telegram не должен ронять обработку
+    "S311",  # random не для криптографии
+    "S608",  # SQL собирается только из констант, значения — параметрами
+    "E501",  # длинные строки — это русские тексты промптов и сообщений
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S104", "S105", "S106"]
+"scripts/*" = ["ASYNC240"]

@@ -19,7 +19,7 @@ import socket
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urljoin, urldefrag, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 import aiohttp
 from aiohttp.abc import AbstractResolver
@@ -284,7 +284,7 @@ async def site_text(url: str) -> tuple[str, str]:
             return "", "ссылку открыть нельзя: адрес ведёт во внутреннюю сеть"
         log.info("Не удалось прочитать сайт %s: %s", url, exc)
         return "", "сайт не открылся"
-    except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError, OSError) as exc:
+    except (TimeoutError, aiohttp.ClientError, UnicodeError, OSError) as exc:
         log.info("Не удалось прочитать сайт %s: %s", url, exc)
         return "", "сайт не открылся"
     if not pages or not any(p.text.strip() for p in pages):

@@ -24,7 +24,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -90,7 +90,7 @@ def build_call(args: argparse.Namespace) -> tuple[str | None, dict[str, Any] | N
                 "receipt": receipt(args.amount, "Модуль 2 курса «Python с нуля»"),
             }
         case "invoice":
-            expires = datetime.now(timezone.utc) + timedelta(days=1)
+            expires = datetime.now(UTC) + timedelta(days=1)
             return "create_invoice", {
                 "amount": money(args.amount),
                 "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%S.000Z"),

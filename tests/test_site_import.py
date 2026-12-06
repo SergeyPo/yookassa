@@ -72,7 +72,7 @@ async def test_link_as_first_answer_builds_catalog_from_site(env, monkeypatch):
     sent = ob.seen[0]
     assert "Английский для IT" in sent and "Telegram @owner" in sent  # куратор по умолчанию — владелец
     assert "Название школы: не указано" in sent  # в ответе была только ссылка
-    assert "по сайту или стандартные" in confirm.text
+    assert "куратора с сайта" in sent
 
 
 async def test_unreadable_site_falls_back_to_questions(env, monkeypatch):

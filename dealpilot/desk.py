@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Protocol
 
 from . import billing
 from .config import TokenBox
@@ -18,8 +19,8 @@ from .db import Row, Store
 from .guard import Ctx, Guard, Verdict
 from .mcp_gateway import McpError, McpGateway
 from .models import SchoolConfig
-from .sandbox import SandboxGateway, is_sandbox_id
 from .money import amount, fmt, from_amount
+from .sandbox import SandboxGateway, is_sandbox_id
 
 log = logging.getLogger(__name__)
 

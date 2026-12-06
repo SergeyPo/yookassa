@@ -783,8 +783,15 @@ class App:
             return
         live = LiveMessage(self.bot, chat_id)
         await live.update(prompt.text)
+        started = time.monotonic()
         async with ChatActionSender.typing(bot=self.bot, chat_id=chat_id):
-            result = await self.onboarding.build_draft(chat_id)
+            job = asyncio.create_task(self.onboarding.build_draft(chat_id))
+            while not job.done():
+                await asyncio.wait({job}, timeout=5)
+                if not job.done():  # живой счётчик: видно, что работа идёт, а не бот завис
+                    seconds = int(time.monotonic() - started)
+                    await live.update(f"{prompt.text}\n\n🧠 Модель раскладывает курсы на модули и правила… {seconds} с")
+            result = job.result()
         await self.finish_prompt(live, result)
 
     async def finish_prompt(self, live: LiveMessage, prompt: Prompt) -> None:

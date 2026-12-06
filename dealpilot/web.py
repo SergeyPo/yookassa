@@ -136,5 +136,5 @@ class JournalWeb:
         app.router.add_get("/j/{key}/data", self.data)
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
-        await web.TCPSite(runner, "0.0.0.0", self.port).start()
+        await web.TCPSite(runner, "0.0.0.0", self.port).start()  # noqa: S104 — страница закрыта секретным ключом
         log.info("Журнал решений доступен на порту %s", self.port)

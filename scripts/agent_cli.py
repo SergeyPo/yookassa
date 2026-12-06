@@ -101,7 +101,7 @@ async def main() -> None:
         print(f"\n👤 {'ВЛАДЕЛЕЦ' if a.owner else 'СТУДЕНТ'}: {text}")
         statuses: list[str] = []
 
-        async def progress(shown: str) -> None:
+        async def progress(shown: str, statuses: list[str] = statuses) -> None:
             if shown.startswith("⏳") and shown not in statuses:
                 statuses.append(shown)
                 print(f"   {shown}")
