@@ -304,6 +304,13 @@ class Onboarding:
             sources += [u for u in urls if u not in sources]
             if index == 0 and len(text.split()) <= len(urls) + 3:
                 return self._quick_build(tg_id, state, owner_contact, "⏳ Читаю сайт и собираю каталог…")
+        if state.pop("redo_courses", False) and index == 1:
+            # после неудачной сборки переспросили только курсы — остальные ответы уже есть
+            if state.get("quick"):
+                return self._quick_build(tg_id, state, owner_contact, "⏳ Собираю каталог…")
+            state["step"] = "building"
+            self._save(tg_id, state)
+            return Prompt("⏳ Собираю каталог…", build=True)
         if index + 1 < len(QUESTIONS):
             state["step"] = f"q{index + 1}"
             self._save(tg_id, state)
@@ -364,17 +371,17 @@ class Onboarding:
         doc = state.get("document")
         if doc:
             text += f"\n\nТекст документа школы «{doc['name']}»:\n{doc['text']}"
-        if state.get("quick") and not site and not doc:
-            state.update({"step": "q0", "quick": False, "sources": []})
+        if state.get("quick") and not site and not doc and not answers.get("courses"):
+            state.update({"step": "q1", "sources": [], "redo_courses": True})
             self._save(tg_id, state)
-            prompt = self.question(0)
-            prompt.text = (f"Не получилось прочитать сайт — {'; '.join(problems) or 'нет текста'}.\n"
-                           "Ответим на вопросы — это пара минут.\n\n" + prompt.text)
+            prompt = self.question(1)
+            prompt.text = (f"Не получилось прочитать сайт — {'; '.join(problems) or 'нет текста'}. "
+                           "Так бывает со сложными сайтами.\n\nОпишите курсы и цены текстом, можно добавить "
+                           "название школы. Остальное возьму стандартным — проверите в конце.\n\n" + prompt.text)
             return prompt
         cfg, assumptions, error = await self._parse(text, None)
         if cfg is None:
-            state["step"] = "q1"
-            state["quick"] = False
+            state.update({"step": "q1", "redo_courses": True})
             self._save(tg_id, state)
             prompt = self.question(1)
             prompt.text = f"Не получилось собрать каталог: {error}\nОпишите курсы чуть подробнее.\n\n" + prompt.text

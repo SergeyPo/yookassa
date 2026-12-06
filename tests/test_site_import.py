@@ -85,8 +85,13 @@ async def test_unreadable_site_falls_back_to_questions(env, monkeypatch):
     ob.start(555)
     ob.answer(555, "https://down.example")
     prompt = await ob.build_draft(555)
-    assert "Не получилось прочитать сайт" in prompt.text and "Вопрос 1" in prompt.text
-    assert ob.state(555)["step"] == "q0" and not ob.seen
+    assert "Не получилось прочитать сайт" in prompt.text and "Вопрос 2" in prompt.text
+    assert ob.state(555)["step"] == "q1" and not ob.seen
+    # переспросили только курсы — сразу сборка, без вопросов 3–5
+    again = ob.answer(555, "Английский для IT, 3 модуля по 4 500 ₽")
+    assert again.build
+    confirm = await ob.build_draft(555)
+    assert "Проверьте" in confirm.text and "Английский для IT" in ob.seen[0]
 
 
 async def test_price_file_builds_catalog(env):
