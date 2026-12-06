@@ -162,3 +162,15 @@ async def test_reminders_go_to_the_bot_student_uses(env):
     await notifier.to_student(a["id"], "напоминание")
     await notifier.to_student(b["id"], "напоминание")
     assert main.sent == [(1, "напоминание")] and school_bot.sent == [(2, "напоминание")]
+
+
+def test_courses_without_price_are_dropped_not_fatal():
+    from dealpilot.onboarding import drop_unpriced
+
+    data = {"courses": [
+        {"title": "Резьба по воску", "module_price": 45000, "modules": [{"title": "Модуль 1"}]},
+        {"title": "Бесплатный вебинар", "module_price": 0, "modules": [{"title": "Вебинар"}]},
+        {"title": "Цена по запросу", "modules": [{"title": "Модуль 1"}]},
+    ]}
+    assert drop_unpriced(data) == ["Бесплатный вебинар", "Цена по запросу"]
+    assert [c["title"] for c in data["courses"]] == ["Резьба по воску"]

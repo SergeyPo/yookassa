@@ -107,7 +107,8 @@ PARSE_SYSTEM = """Ты помогаешь владельцу онлайн-шко
 - Ничего не выдумывай о содержании курсов. Всё, что ты допустил сам, перечисли в assumptions — коротко, до 5 пунктов, только то, что владельцу стоит проверить (не перечисляй то, что совпало с умолчаниями).
 - Если описание дополняется исправлениями владельца — примени их к предыдущей версии и верни полный каталог заново.
 - Если дан текст сайта или документа школы — курсы, цены, длительность, число модулей или месяцев и условия возврата бери оттуда. Цена за месяц — это цена модуля длиной 30 дней. program_url бери только из адресов страниц и ссылок, которые есть в тексте. Отзывы, таймеры акций и маркетинговые обещания не переноси. Скидки «только сегодня» не учитывай, бери обычную цену и упомяни это в assumptions.
-- Ответы владельца на вопросы анкеты важнее текста сайта."""
+- Ответы владельца на вопросы анкеты важнее текста сайта.
+- Курсы без цены (бесплатные, «цена по запросу») в каталог не включай — перечисли их в assumptions."""
 
 
 def vat_text(code: int) -> str:
@@ -560,9 +561,16 @@ class Onboarding:
             try:
                 data = json.loads(raw)
                 assumptions = [str(a) for a in data.pop("assumptions", [])][:10]
+                skipped = drop_unpriced(data)
+                if skipped:
+                    assumptions.insert(0, "без цены, поэтому пропустил: " + ", ".join(skipped[:6])
+                                       + " — напишите цену, если продаёте их")
+                if not data.get("courses"):
+                    return None, [], "не нашёл курсов с ценой"
                 return SchoolConfig.model_validate(data), assumptions, ""
             except (ValueError, ValidationError) as exc:
-                error = str(exc)[:500]
+                log.info("Каталог не прошёл проверку: %s", exc)
+                error = "каталог не прошёл проверку"
                 messages.append({"role": "assistant", "content": "", "tool_calls": [
                     {"id": calls[0].id, "type": "function",
                      "function": {"name": "save_school_config", "arguments": raw}}]})
@@ -596,3 +604,19 @@ def document_text(filename: str, data: bytes) -> str:
     except Exception as exc:  # noqa: BLE001 — битый файл = просто нет текста
         log.info("Не удалось прочитать файл %s: %s", filename, exc)
     return ""
+
+
+def drop_unpriced(data: dict[str, Any]) -> list[str]:
+    """Убирает курсы без цены или без модулей: их нельзя продать, а проверка схемы отвергла бы весь каталог."""
+    kept, skipped = [], []
+    for course in data.get("courses") or []:
+        try:
+            ok = float(str(course.get("module_price", 0)).replace(" ", "").replace(",", ".")) > 0
+        except ValueError:
+            ok = False
+        if ok and course.get("modules"):
+            kept.append(course)
+        else:
+            skipped.append(str(course.get("title") or course.get("id") or "курс"))
+    data["courses"] = kept
+    return skipped

@@ -48,6 +48,10 @@ class UnsafeUrl(ValueError):
     pass
 
 
+class SiteBlocked(Exception):
+    """Сайт не пускает (защита от ботов, гео-блок)."""
+
+
 class BlockedAddress(OSError):
     """Хост резолвится только во внутренние адреса (aiohttp ждёт от резолвера OSError)."""
 
@@ -214,6 +218,8 @@ async def _get(session: aiohttp.ClientSession, url: str) -> tuple[str, str] | No
             if resp.status in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
                 url = urljoin(url, resp.headers["Location"])
                 continue
+            if resp.status in (401, 403, 429, 451):
+                raise SiteBlocked(resp.status)
             if resp.status != 200:
                 return None
             ctype = resp.headers.get("Content-Type", "")
@@ -279,6 +285,8 @@ async def site_text(url: str) -> tuple[str, str]:
         pages = await read_site(url)
     except UnsafeUrl as exc:
         return "", f"ссылку открыть нельзя: {exc}"
+    except SiteBlocked:
+        return "", "сайт не пускает автоматическое чтение (защита от ботов)"
     except aiohttp.ClientConnectorError as exc:
         if isinstance(exc.os_error, BlockedAddress):
             return "", "ссылку открыть нельзя: адрес ведёт во внутреннюю сеть"
@@ -287,6 +295,6 @@ async def site_text(url: str) -> tuple[str, str]:
     except (TimeoutError, aiohttp.ClientError, UnicodeError, OSError) as exc:
         log.info("Не удалось прочитать сайт %s: %s", url, exc)
         return "", "сайт не открылся"
-    if not pages or not any(p.text.strip() for p in pages):
-        return "", "на странице не нашлось текста (возможно, сайт собирается скриптами)"
+    if not pages or sum(len(p.text.strip()) for p in pages) < 400:
+        return "", "на странице почти нет текста — похоже, он подгружается скриптами"
     return pages_to_text(pages), ""
