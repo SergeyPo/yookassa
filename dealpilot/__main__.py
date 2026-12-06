@@ -54,7 +54,7 @@ async def main() -> None:
                   settings.llm_reasoning_effort, settings.llm_model_smart)
     bot = build_bot(settings.telegram_token)
     desk.notifier = TelegramNotifier(bot, store)
-    onboarding = Onboarding(store, desk, tokens, agent.llm, agent.smart_model)
+    onboarding = Onboarding(store, desk, tokens, agent.llm, agent.smart_model, agent.fast_model)
     app = App(settings, store, desk, agent, bot, onboarding)
     desk.on_student_event = app.student_event
     if settings.public_host:

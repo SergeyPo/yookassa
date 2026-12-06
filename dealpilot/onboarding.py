@@ -199,12 +199,14 @@ class Prompt:
 
 
 class Onboarding:
-    def __init__(self, store: Store, desk: PaymentDesk, tokens: TokenBox, llm: AsyncOpenAI, model: str) -> None:
+    def __init__(self, store: Store, desk: PaymentDesk, tokens: TokenBox, llm: AsyncOpenAI, model: str,
+                 fallback_model: str | None = None) -> None:
         self.store = store
         self.desk = desk
         self.tokens = tokens
         self.llm = llm
         self.model = model
+        self.fallback_model = fallback_model or model  # вторая попытка — другой моделью
 
     # --- состояние: хранится 48 часов, чтобы можно было вернуться ----------
 
@@ -545,10 +547,10 @@ class Onboarding:
         else:
             messages.append({"role": "user", "content": text})
         error = "модель не ответила"
-        for _ in range(2):
+        for attempt in range(2):
             try:
                 resp = await self.llm.chat.completions.create(
-                    model=self.model, messages=messages, tools=[CONFIG_TOOL], max_tokens=10000,
+                    model=self.model if attempt == 0 else self.fallback_model, messages=messages, tools=[CONFIG_TOOL], max_tokens=10000,
                 )
             except APIError as exc:
                 log.warning("Разбор прайса: %s", exc)
